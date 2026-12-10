@@ -8,6 +8,14 @@ import java.io.IOException
 internal object DirectMediaRedirectInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         var request = chain.request()
+        if (isLoopbackPluginBridgeEndpoint(request.url)) {
+            val response = chain.proceed(request)
+            if (response.isRedirect) {
+                response.close()
+                throw IOException("Direct media loopback bridge cannot redirect")
+            }
+            return response
+        }
         repeat(6) {
             val url = request.url
             if (!isTrustedDirectMediaEndpoint(url)) {
@@ -27,6 +35,13 @@ internal object DirectMediaRedirectInterceptor : Interceptor {
         throw IOException("Direct media exceeded the redirect limit")
     }
 }
+
+internal fun isLoopbackPluginBridgeEndpoint(url: HttpUrl): Boolean =
+    url.scheme == "http" &&
+        url.host == "127.0.0.1" &&
+        url.port in 1024..65535 &&
+        url.username.isEmpty() &&
+        url.password.isEmpty()
 
 internal fun isTrustedDirectMediaEndpoint(url: HttpUrl): Boolean =
     url.isHttps && url.username.isEmpty() && url.password.isEmpty() && !isBlockedDirectMediaHost(url.host)

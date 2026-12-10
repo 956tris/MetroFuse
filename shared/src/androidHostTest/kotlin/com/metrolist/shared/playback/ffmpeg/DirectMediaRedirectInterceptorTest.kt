@@ -101,6 +101,31 @@ class DirectMediaRedirectInterceptorTest {
     }
 
     @Test
+    fun allowsDirectLoopbackPluginBridgeWithoutRedirects() {
+        val requests = mutableListOf<Request>()
+        val directClient = client(requests, "http://127.0.0.1:45123/stream/abc", redirect = false)
+        val initial =
+            Request
+                .Builder()
+                .url("http://127.0.0.1:45123/stream/abc")
+                .header("Range", "bytes=0-127")
+                .header("Authorization", "Bearer local-lease-token")
+                .build()
+        directClient.newCall(initial).execute().use { response ->
+            assertEquals(206, response.code)
+            assertEquals("media", response.body.string())
+        }
+        assertEquals(1, requests.size)
+        assertEquals("Bearer local-lease-token", requests.single().header("Authorization"))
+
+        val redirectingBridge = client(mutableListOf(), "https://cdn.example.com/audio.flac", redirect = true)
+        assertFailsWith<IOException> { redirectingBridge.newCall(initial).execute().close() }
+
+        val remoteToLoopback = client(mutableListOf(), "http://127.0.0.1:45123/stream/abc", redirect = true)
+        assertFailsWith<IOException> { remoteToLoopback.newCall(request()).execute().close() }
+    }
+
+    @Test
     fun redirectLoopsAreBounded() {
         val requests = mutableListOf<Request>()
         val client = client(requests, "https://cdn.example.com/track.flac")
