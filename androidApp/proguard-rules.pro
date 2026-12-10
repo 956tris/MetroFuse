@@ -31,3 +31,9 @@
 
 # ScrobbleManager uses coroutine lambdas that R8 may strip as unreachable.
 -keep class com.metrolist.shared.scrobble.ScrobbleManager$** { *; }
+
+# Strip verbose and debug Android Log calls in release builds.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}

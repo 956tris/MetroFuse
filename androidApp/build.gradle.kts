@@ -295,7 +295,13 @@ android {
         compose = true
         buildConfig = true
     }
+}
 
+composeCompiler {
+    stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose_compiler_config.conf"))
+}
+
+android {
     sourceSets {
         getByName("test").resources.directories +=
             rootProject

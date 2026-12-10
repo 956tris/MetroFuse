@@ -30,8 +30,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
@@ -66,6 +69,8 @@ internal const val OVERLAY_SCRIM_ALPHA = 0.6f
 
 internal const val ACTIVE_THUMBNAIL_SCRIM_ALPHA = 0.6f
 
+private val ZeroRotationState: State<Float> = mutableFloatStateOf(0f)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun currentSongArtworkShape(): Shape = MaterialShapes.Cookie9Sided.toPolygonShape()
@@ -76,12 +81,17 @@ fun animatedCurrentSongArtworkShape(
     isCurrent: Boolean,
     inactiveShape: Shape,
 ): Shape {
+    var hasBeenCurrent by remember { mutableStateOf(isCurrent) }
+    if (isCurrent && !hasBeenCurrent) hasBeenCurrent = true
+    if (!hasBeenCurrent) return inactiveShape
     val progress by animateFloatAsState(
         targetValue = if (isCurrent) 1f else 0f,
         animationSpec = if (rememberReducedMotion()) snap() else MaterialTheme.motionScheme.defaultSpatialSpec(),
         label = "currentSongArtworkShape",
     )
+    if (progress <= 0f) return inactiveShape
     val currentShape = currentSongArtworkShape()
+    if (progress >= 1f) return currentShape
     return remember(progress, inactiveShape, currentShape) {
         object : Shape {
             override fun createOutline(
@@ -89,10 +99,9 @@ fun animatedCurrentSongArtworkShape(
                 layoutDirection: LayoutDirection,
                 density: Density,
             ): Outline {
-                if (progress <= 0f || size.minDimension <= 0f) {
+                if (size.minDimension <= 0f) {
                     return inactiveShape.createOutline(size, layoutDirection, density)
                 }
-                if (progress >= 1f) return currentShape.createOutline(size, layoutDirection, density)
                 val inactiveOutline = inactiveShape.createOutline(size, layoutDirection, density)
                 val radius = (inactiveOutline as? Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x ?: 0f
                 val morph =
@@ -157,6 +166,9 @@ fun rememberCurrentSongArtworkRotation(
     isCurrent: Boolean,
     isPlaying: Boolean,
 ): State<Float> {
+    var hasBeenCurrent by remember { mutableStateOf(isCurrent) }
+    if (isCurrent && !hasBeenCurrent) hasBeenCurrent = true
+    if (!hasBeenCurrent) return ZeroRotationState
     val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
     return rememberArtworkShapeRotation(
         spinning = isCurrent && isPlaying,

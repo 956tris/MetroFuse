@@ -53,6 +53,8 @@ private class NativePluginClassLoader(
 actual fun loadNative(
     path: String,
     entryClass: String,
+    nativeLibraryDir: String?,
+    isInstalledApk: Boolean,
 ): NativeHandle {
     val source = File(path)
     require(source.isFile && source.extension == "jar") { "Expected native plugin JAR" }

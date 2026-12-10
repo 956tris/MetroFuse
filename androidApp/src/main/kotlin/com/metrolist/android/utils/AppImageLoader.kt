@@ -20,6 +20,7 @@ import com.metrolist.shared.network.sharedOkHttpClient
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.storage.ResizableImageDiskCache
 import com.metrolist.shared.utils.ArtworkSizingInterceptor
+import okhttp3.Dispatcher
 import okhttp3.ResponseBody.Companion.asResponseBody
 import okio.Buffer
 import okio.ForwardingSource
@@ -35,9 +36,15 @@ fun createAppImageLoader(context: Context): ImageLoader {
     val appContext = context.applicationContext
     val maxImageCacheSize = Settings.shared.maxImageCacheSize
     val memoryCacheRatio = 0.25
+    val dispatcher =
+        Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        }
     val okHttpClient =
         sharedOkHttpClient
             .newBuilder()
+            .dispatcher(dispatcher)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)

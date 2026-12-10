@@ -8,9 +8,11 @@ package com.metrolist.android
 import android.app.Activity
 import android.app.Application
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +22,7 @@ import android.webkit.WebView
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -72,11 +75,13 @@ import com.metrolist.shared.state.coreModule
 import com.metrolist.shared.youtube.di.sharedModule
 import com.metrolist.shared.youtube.playback.AndroidContextProvider
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
+import dev.metrofuse.runtime.AndroidExternalPluginDiscovery
 import dev.metrofuse.runtime.androidCredentialStore
 import dev.metrofuse.runtime.initializeNativePlatform
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -225,6 +230,7 @@ class App :
                         initializeApp(appStart)
                         infrastructureReady = true
                         withContext(Dispatchers.IO) {
+                            checkAndroidDatabaseVersion(this@App)
                             Snapshot.withMutableSnapshot { SongLikeState.initialize() }
                             AuthManager().restorePersistedSession()
                         }
@@ -260,7 +266,6 @@ class App :
     }
 
     private fun initializeApp(appStart: Long) {
-        checkAndroidDatabaseVersion(this)
         LastFM.initialize(SharedBuildConfig.LASTFM_API_KEY, SharedBuildConfig.LASTFM_SECRET)
         LastFM.renderedPageLoader = LastFmGalleryBrowser::load
         playbackNetworkMonitor.start()
@@ -270,7 +275,6 @@ class App :
         hadLegacyInstallationAtStartup = !onboardingManager.isComplete && legacyInstallMigration.hasLegacyInstallation()
         applyTvContinuePlaybackDefault()
         if (hadLegacyInstallationAtStartup) Settings.shared.migrateLegacyV13AccountSettings()
-        setPlaybackServicesEnabled(onboardingManager.isComplete)
         migrateTelemetryConsent()
         migrateCleartextIntegrations()
         migrateLegacyEqualizerProfiles()
@@ -289,13 +293,20 @@ class App :
         }
         Timber.tag(TAG).d("Koin init complete elapsed=%dms", SystemClock.elapsedRealtime() - koinStart)
         initializeNativePlatform(applicationContext)
+        val pluginDir = File(filesDir, "plugins")
         MetroFuseHost.configure(
-            File(filesDir, "plugins"),
+            pluginDir,
             "android",
             get<CoroutineScope>(),
             androidCredentialStore(File(noBackupFilesDir, "plugin-credentials")),
             onPluginFailure = SentryManager::reportPluginFailure,
+            externalPluginProvider =
+                AndroidExternalPluginDiscovery(
+                    applicationContext,
+                    File(pluginDir, "external-apk-scan-cache.json"),
+                ),
         )
+        registerExternalPluginPackageReceiver()
         MetroFuseHost.setForeground(startedActivities.get() > 0)
         MetroFuseHost.attachLibrary(get())
         MetroFuseHost.attachController(AndroidPlaybackController(get<PlayerConnection>(), get<CoroutineScope>()))
@@ -307,35 +318,34 @@ class App :
             }
         }
 
-        get<CoroutineScope>().launch {
+        val onboardingDone = onboardingManager.isComplete
+        get<CoroutineScope>().launch(Dispatchers.IO) {
+            setPlaybackServicesEnabled(onboardingDone)
+            val nm = NotificationManagerCompat.from(this@App)
+            nm.createNotificationChannel(
+                NotificationChannelCompat
+                    .Builder(AppUpdateManager.CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                    .setName(getString(R.string.updates_channel_name))
+                    .setDescription(getString(R.string.updates_channel_description))
+                    .build(),
+            )
+            nm.createNotificationChannel(
+                NotificationChannelCompat
+                    .Builder(SongDownloadManager.CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
+                    .setName(getString(R.string.downloads))
+                    .build(),
+            )
+            nm.createNotificationChannel(
+                NotificationChannelCompat
+                    .Builder(SongDownloadManager.COMPLETION_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                    .setName(getString(R.string.completed_downloads))
+                    .build(),
+            )
+            AndroidPlaylistImportNotifier.ensureChannel(this@App)
+            delay(2_000)
             IconUtils.syncWithPreference(this@App)
-        }
-
-        get<CoroutineScope>().launch {
             BlockedContent.refreshAiSlopBlocklist()
         }
-
-        val nm = NotificationManagerCompat.from(this)
-        nm.createNotificationChannel(
-            NotificationChannelCompat
-                .Builder(AppUpdateManager.CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-                .setName(getString(R.string.updates_channel_name))
-                .setDescription(getString(R.string.updates_channel_description))
-                .build(),
-        )
-        nm.createNotificationChannel(
-            NotificationChannelCompat
-                .Builder(SongDownloadManager.CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
-                .setName(getString(R.string.downloads))
-                .build(),
-        )
-        nm.createNotificationChannel(
-            NotificationChannelCompat
-                .Builder(SongDownloadManager.COMPLETION_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-                .setName(getString(R.string.completed_downloads))
-                .build(),
-        )
-        AndroidPlaylistImportNotifier.ensureChannel(this)
 
         Timber.tag(TAG).d("App onCreate complete elapsed=%dms", SystemClock.elapsedRealtime() - appStart)
     }
@@ -412,7 +422,8 @@ class App :
     }
 
     private fun startDatabaseDependentServices() {
-        get<CoroutineScope>().launch {
+        get<CoroutineScope>().launch(Dispatchers.IO) {
+            delay(2_000)
             val scanner = get<AndroidLocalMusicScanner>()
             if (scanner.hasPermission()) scanner.scan()
         }
@@ -428,7 +439,8 @@ class App :
         }
         SongMetadataState.bind(get<MusicDatabase>(), get<CoroutineScope>())
         get<SongDownloadManager>().observeTrackedPlaylists(get<CoroutineScope>())
-        get<CoroutineScope>().launch {
+        get<CoroutineScope>().launch(Dispatchers.IO) {
+            delay(2_000)
             PlaybackNetworkStateStore.state
                 .map { it.connected }
                 .distinctUntilChanged()
@@ -436,7 +448,8 @@ class App :
                     if (connected) get<AudioCacheManager>().repairDownloadedArtwork()
                 }
         }
-        get<CoroutineScope>().launch {
+        get<CoroutineScope>().launch(Dispatchers.IO) {
+            delay(2_000)
             val settings = Settings.shared
             val location = Json.encodeToString(listOf(settings.audioCacheLocation, settings.downloadLocation, settings.customDownloadPath))
             val now = System.currentTimeMillis()
@@ -453,7 +466,8 @@ class App :
                 )
             }
         }
-        get<CoroutineScope>().launch {
+        get<CoroutineScope>().launch(Dispatchers.IO) {
+            delay(2_000)
             val now = System.currentTimeMillis()
             if (PlaybackNetworkStateStore.current.connected &&
                 startupMaintenanceDue(Settings.shared.androidLastTrackedPlaylistSync, now, TRACKED_PLAYLIST_SYNC_INTERVAL_MS)
@@ -469,6 +483,32 @@ class App :
         get<CoroutineScope>().launch(Dispatchers.IO) {
             if (get<SongDownloadManager>().hasRunnableDownloads()) DownloadService.start(this@App)
         }
+    }
+
+    private fun registerExternalPluginPackageReceiver() {
+        val filter =
+            IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addDataScheme("package")
+            }
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(
+                    context: Context?,
+                    intent: Intent?,
+                ) {
+                    val action = intent?.action ?: return
+                    if (action == Intent.ACTION_PACKAGE_REMOVED && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                        return
+                    }
+                    get<CoroutineScope>().launch(Dispatchers.IO) {
+                        MetroFuseHost.refreshExternalPlugins()
+                    }
+                }
+            }
+        ContextCompat.registerReceiver(applicationContext, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun newImageLoader(context: Context): ImageLoader = createAppImageLoader(context)

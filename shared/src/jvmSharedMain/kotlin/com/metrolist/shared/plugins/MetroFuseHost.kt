@@ -70,6 +70,7 @@ import dev.metrofuse.api.UiLocalSearch
 import dev.metrofuse.api.UiPlaybackControls
 import dev.metrofuse.api.UpcomingQueuePlayer
 import dev.metrofuse.runtime.CredentialStore
+import dev.metrofuse.runtime.ExternalPluginProvider
 import dev.metrofuse.runtime.MetadataMapping
 import dev.metrofuse.runtime.PluginFailure
 import dev.metrofuse.runtime.Runtime
@@ -428,6 +429,10 @@ object MetroFuseHost : PluginServices {
         ready.await()
     }
 
+    suspend fun refreshExternalPlugins() {
+        engine?.refreshExternalPlugins()
+    }
+
     @Synchronized
     fun configure(
         directory: File,
@@ -435,6 +440,7 @@ object MetroFuseHost : PluginServices {
         parentScope: CoroutineScope,
         credentialStore: CredentialStore = UnavailableCredentialStore,
         onPluginFailure: (PluginFailure) -> Unit = {},
+        externalPluginProvider: ExternalPluginProvider? = null,
     ) {
         if (engine != null) return
         this.platform = platform
@@ -547,6 +553,7 @@ object MetroFuseHost : PluginServices {
                 hostVersion = BuildConfig.APP_VERSION,
                 credentialStore = credentialStore,
                 onPluginFailure = onPluginFailure,
+                externalPluginProvider = externalPluginProvider,
             ).also {
                 it.registerHostAdminServices(platform)
                 it.setForeground(appForeground)

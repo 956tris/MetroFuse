@@ -10,5 +10,10 @@ class NativeHandle(
     val requiresRestartForReplacement: Boolean = false,
     val close: () -> Unit,
 )
-expect fun loadNative(path: String, entryClass: String): NativeHandle
+expect fun loadNative(
+    path: String,
+    entryClass: String,
+    nativeLibraryDir: String? = null,
+    isInstalledApk: Boolean = false,
+): NativeHandle
 expect fun decodeArtwork(bytes: ByteArray): ImageBitmap

@@ -6,6 +6,9 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -32,11 +35,37 @@ fun animateCurrentSongColors(
     content: Color = colorScheme.onSurface,
     subtitle: Color = colorScheme.onSurfaceVariant,
 ): CurrentSongColors {
+    var hasBeenCurrent by remember { mutableStateOf(isCurrent) }
+    if (isCurrent && !hasBeenCurrent) hasBeenCurrent = true
+    if (!hasBeenCurrent) {
+        return CurrentSongColors(
+            container = container,
+            content = content,
+            subtitle = subtitle,
+            link = colorScheme.primary,
+        )
+    }
     val progress by animateFloatAsState(
         targetValue = if (isCurrent) 1f else 0f,
         animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "currentSongColors",
     )
+    if (progress <= 0f) {
+        return CurrentSongColors(
+            container = container,
+            content = content,
+            subtitle = subtitle,
+            link = colorScheme.primary,
+        )
+    }
+    if (progress >= 1f) {
+        return CurrentSongColors(
+            container = colorScheme.primaryContainer,
+            content = colorScheme.onPrimaryContainer,
+            subtitle = colorScheme.onPrimaryContainer,
+            link = colorScheme.onPrimaryContainer,
+        )
+    }
     return CurrentSongColors(
         container = lerp(container, colorScheme.primaryContainer, progress),
         content = lerp(content, colorScheme.onPrimaryContainer, progress),

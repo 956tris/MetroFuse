@@ -119,9 +119,19 @@ object SongMetadataState {
     }
 
     fun apply(song: SongItem): SongItem {
-        val current = synchronized(snapshotLock) { snapshot }
+        val current = snapshot
+        val stored = current.values[song.id]
+        if (stored == null &&
+            song.customTitle == null &&
+            song.customArtist == null &&
+            song.canonicalTitle == null &&
+            song.canonicalArtists == null
+        ) {
+            val duration = song.duration?.takeIf { it > 0L } ?: current.durations[song.id]
+            return if (song.duration == duration) song else song.copy(duration = duration)
+        }
         val metadata =
-            current.values[song.id]
+            stored
                 ?: song.embeddedMetadata(
                     customTitle = song.customTitle.takeUnless { current.loaded },
                     customArtist = song.customArtist.takeUnless { current.loaded },

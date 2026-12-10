@@ -151,10 +151,12 @@ fun MetadataLink(
     }
     val currentClick = rememberUpdatedState(onClick)
     val linkStyles =
-        TextLinkStyles(
-            focusedStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-            hoveredStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-        )
+        remember(linkColor) {
+            TextLinkStyles(
+                focusedStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                hoveredStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+            )
+        }
     val annotatedText =
         remember(text, id, enabled, linkStyles) {
             buildAnnotatedString {
@@ -181,11 +183,13 @@ fun ArtistSubtitle(
     }
     val currentClick = rememberUpdatedState(onArtistClick)
     val linkStyles =
-        TextLinkStyles(
-            style = SpanStyle(color = color),
-            focusedStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-            hoveredStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-        )
+        remember(color, linkColor) {
+            TextLinkStyles(
+                style = SpanStyle(color = color),
+                focusedStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                hoveredStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+            )
+        }
     val text =
         remember(artists, linkStyles, ArtistNameAliases.aliases) {
             buildAnnotatedString {
@@ -322,22 +326,32 @@ fun SongListItem(
         }
 
         if (hasArtwork) {
+            val slotModifier =
+                Modifier
+                    .squareArtworkSlot(if (numberedArtwork) 36.dp else 48.dp, if (isCurrent) 1f else song.previewAspectRatio)
+                    .then(if (artworkRotation != 0f) Modifier.graphicsLayer { rotationZ = artworkRotation } else Modifier)
+                    .clip(artworkShape)
+                    .background(MaterialTheme.colorScheme.secondaryContainer)
             Box(
-                modifier =
-                    Modifier
-                        .squareArtworkSlot(if (numberedArtwork) 36.dp else 48.dp, if (isCurrent) 1f else song.previewAspectRatio)
-                        .graphicsLayer { rotationZ = artworkRotation }
-                        .clip(artworkShape)
-                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                modifier = slotModifier,
                 contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { rotationZ = -artworkRotation },
-                    contentAlignment = Alignment.Center,
-                ) {
+                if (artworkRotation != 0f) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { rotationZ = -artworkRotation },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AsyncImage(
+                            url = song.previewThumbnailUrl,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                } else {
                     AsyncImage(
                         url = song.previewThumbnailUrl,
                         contentDescription = null,
@@ -637,8 +651,10 @@ fun YTGridItem(
         Column(Modifier.carouselCaption(carouselItemDrawInfo)) {
             Spacer(modifier = Modifier.height(4.dp))
 
+            val effectiveSong = if (item is SongItem) SongMetadataState.apply(item) else null
+
             Text(
-                text = (item as? SongItem)?.let(SongMetadataState::apply)?.title ?: item.displayTitle,
+                text = effectiveSong?.title ?: item.displayTitle,
                 color = MaterialTheme.colorScheme.onSurface,
                 style = if (largeText) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Medium,
@@ -652,7 +668,7 @@ fun YTGridItem(
             val subtitle =
                 subtitleOverride ?: when (item) {
                     is SongItem -> {
-                        SongMetadataState.apply(item).artists.joinToString { it.displayName }
+                        effectiveSong!!.artists.joinToString { it.displayName }
                     }
 
                     is AlbumItem -> {
@@ -688,7 +704,7 @@ fun YTGridItem(
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = if (item is ArtistItem) Arrangement.Center else Arrangement.Start,
                 ) {
-                    ItemStatusBadges((item as? SongItem)?.let(SongMetadataState::apply) ?: item)
+                    ItemStatusBadges(effectiveSong ?: item)
                     if (subtitleOverride != null) {
                         Text(
                             text = subtitleOverride,
@@ -700,9 +716,9 @@ fun YTGridItem(
                     } else if ((item is SongItem || item is AlbumItem) && !(item is AlbumItem && item.artists.isEmpty())) {
                         val subtitleColor = MaterialTheme.colorScheme.onSurfaceVariant
 
-                        if (item is SongItem) {
+                        if (effectiveSong != null) {
                             SongSubtitle(
-                                SongMetadataState.apply(item),
+                                effectiveSong,
                                 onArtistClick,
                                 clickableMetadata,
                                 subtitleStyle,
@@ -809,18 +825,12 @@ fun YTListItem(
                 Modifier
                     .then(pageArtwork?.modifier(4.dp) ?: Modifier)
                     .squareArtworkSlot(48.dp, if (currentSong) 1f else item.thumbnailAspectRatio)
-                    .graphicsLayer { rotationZ = artworkRotation }
+                    .then(if (artworkRotation != 0f) Modifier.graphicsLayer { rotationZ = artworkRotation } else Modifier)
                     .clip(shape)
                     .background(MaterialTheme.colorScheme.secondaryContainer),
             contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { rotationZ = -artworkRotation },
-                contentAlignment = Alignment.Center,
-            ) {
+            val artworkContent: @Composable () -> Unit = {
                 if (item is PlaylistItem) {
                     PlaylistCoverImage(item, Modifier.fillMaxSize())
                 } else if (item.thumbnail != null) {
@@ -838,14 +848,29 @@ fun YTListItem(
                     )
                 }
             }
+            if (artworkRotation != 0f) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { rotationZ = -artworkRotation },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    artworkContent()
+                }
+            } else {
+                artworkContent()
+            }
         }
 
         Spacer(modifier = Modifier.width(12.dp))
 
+        val effectiveSong = if (item is SongItem) SongMetadataState.apply(item) else null
+
         Column(modifier = Modifier.weight(1f)) {
             ListItemTitle(
-                text = (item as? SongItem)?.let(SongMetadataState::apply)?.title ?: item.displayTitle,
-                isExplicit = isDesktop && (item as? SongItem)?.isExplicit == true,
+                text = effectiveSong?.title ?: item.displayTitle,
+                isExplicit = isDesktop && effectiveSong?.isExplicit == true,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = contentColor,
@@ -854,13 +879,13 @@ fun YTListItem(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ItemStatusBadges((item as? SongItem)?.let(SongMetadataState::apply) ?: item, showExplicit = !isDesktop)
+                ItemStatusBadges(effectiveSong ?: item, showExplicit = !isDesktop)
 
                 if (item is SongItem || item is AlbumItem) {
                     val subtitleStyle = MaterialTheme.typography.labelSmall
-                    if (item is SongItem) {
+                    if (effectiveSong != null) {
                         SongSubtitle(
-                            SongMetadataState.apply(item),
+                            effectiveSong,
                             onArtistClick,
                             clickableMetadata,
                             subtitleStyle,

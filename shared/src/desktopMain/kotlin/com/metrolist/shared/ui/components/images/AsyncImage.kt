@@ -39,8 +39,8 @@ actual fun AsyncImage(
     saturation: Float,
 ) {
     val context = LocalPlatformContext.current
-    val effectiveUrl = AppleMusicAlbumArtworkStore.overrideFor(url) ?: url
-    val effectivePreviewUrl = AppleMusicAlbumArtworkStore.overrideFor(previewUrl) ?: previewUrl
+    val effectiveUrl = AppleMusicAlbumArtworkStore.rememberOverrideFor(url) ?: url
+    val effectivePreviewUrl = AppleMusicAlbumArtworkStore.rememberOverrideFor(previewUrl) ?: previewUrl
     val sizeResolver = rememberConstraintsSizeResolver()
     val preview = rememberCachedArtworkPreview(effectiveUrl, effectivePreviewUrl)
     val decodeScale = if (contentScale == ContentScale.Fit || contentScale == ContentScale.Inside) Scale.FIT else Scale.FILL

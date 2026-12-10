@@ -28,26 +28,48 @@ class ArtworkSizingInterceptor(
         val sizedUrl = if (resolvedSize > 0) bucketedArtworkUrl(url, resolvedSize) else canonicalArtworkUrl(url)
         if (resolvedSize > 0 && request.memoryCacheKey == null && request.diskCacheKey == null) {
             val loader = imageLoader()
-            for (candidate in artworkCacheCandidates(url, resolvedSize)) {
-                val inMemory =
-                    request.memoryCachePolicy.readEnabled &&
-                        loader.memoryCache?.get(MemoryCache.Key(candidate, request.memoryCacheKeyExtras)) != null
-                val onDisk =
-                    !inMemory && request.diskCachePolicy.readEnabled &&
-                        withContext(Dispatchers.IO) {
-                            loader.diskCache?.openSnapshot(candidate)?.use { true } == true
+            val candidates = artworkCacheCandidates(url, resolvedSize)
+            if (request.memoryCachePolicy.readEnabled) {
+                val memoryCache = loader.memoryCache
+                if (memoryCache != null) {
+                    for (candidate in candidates) {
+                        if (memoryCache[MemoryCache.Key(candidate, request.memoryCacheKeyExtras)] != null) {
+                            val cached =
+                                chain
+                                    .withRequest(
+                                        request
+                                            .newBuilder()
+                                            .data(candidate)
+                                            .networkCachePolicy(CachePolicy.DISABLED)
+                                            .build(),
+                                    ).proceed()
+                            if (cached is SuccessResult) return cached
                         }
-                if (!inMemory && !onDisk) continue
-                val cached =
-                    chain
-                        .withRequest(
-                            request
-                                .newBuilder()
-                                .data(candidate)
-                                .networkCachePolicy(CachePolicy.DISABLED)
-                                .build(),
-                        ).proceed()
-                if (cached is SuccessResult) return cached
+                    }
+                }
+            }
+            if (request.diskCachePolicy.readEnabled && candidates.size > 1) {
+                val diskCache = loader.diskCache
+                if (diskCache != null) {
+                    val diskHit =
+                        withContext(Dispatchers.IO) {
+                            candidates.firstOrNull { candidate ->
+                                diskCache.openSnapshot(candidate)?.use { true } == true
+                            }
+                        }
+                    if (diskHit != null && diskHit != sizedUrl) {
+                        val cached =
+                            chain
+                                .withRequest(
+                                    request
+                                        .newBuilder()
+                                        .data(diskHit)
+                                        .networkCachePolicy(CachePolicy.DISABLED)
+                                        .build(),
+                                ).proceed()
+                        if (cached is SuccessResult) return cached
+                    }
+                }
             }
         }
         val connected = isNetworkConnected()

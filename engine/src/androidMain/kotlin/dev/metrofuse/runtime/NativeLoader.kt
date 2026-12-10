@@ -8,6 +8,7 @@ import dalvik.system.DexClassLoader
 import dev.metrofuse.api.NativePlugin
 import java.io.File
 import java.util.UUID
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 private const val MAX_NATIVE_ASSET_BYTES = 4L * 1024 * 1024
@@ -108,23 +109,28 @@ internal fun readNativeArtifactAsset(
     }
 }
 
-/** APK stays in private storage. Android 14+ requires executable files to be read-only. */
+/** APK stays in private storage or references a read-only system-installed plugin APK. Android 14+ requires executable files to be read-only. */
 actual fun loadNative(
     path: String,
     entryClass: String,
+    nativeLibraryDir: String?,
+    isInstalledApk: Boolean,
 ): NativeHandle {
     val application = requireNotNull(nativeApplication) { "Initialize the native Android platform before loading plugins" }
     val source = File(path)
     require(source.isFile && source.extension == "apk") { "Expected native plugin APK" }
     val directory = File(application.codeCacheDir, "metrofuse-${UUID.randomUUID()}")
     require(directory.mkdir())
-    val artifact = File(directory, "plugin.apk")
+    val useExternalDirectly = isInstalledApk && !source.canWrite()
+    val artifact = if (useExternalDirectly) source else File(directory, "plugin.apk")
     var resourceLoadStarted = false
     try {
-        artifact.outputStream().use { output ->
-            require(artifact.setReadOnly()) { "Cannot mark Android plugin executable read-only" }
-            source.inputStream().use { it.copyTo(output) }
-            output.fd.sync()
+        if (!useExternalDirectly) {
+            artifact.outputStream().use { output ->
+                require(artifact.setReadOnly()) { "Cannot mark Android plugin executable read-only" }
+                source.inputStream().use { it.copyTo(output) }
+                output.fd.sync()
+            }
         }
         val packageManager = application.packageManager
         val info =
@@ -145,37 +151,62 @@ actual fun loadNative(
                 runCatching { packageManager.getResourcesForApplication(applicationInfo) }.getOrNull()
             }
         val libraryDirectory = File(directory, "lib")
-        ZipFile(artifact).use { zip ->
-            val abi =
-                Build.SUPPORTED_ABIS.firstOrNull { supported ->
-                    zip.entries().asSequence().any { it.name.startsWith("lib/$supported/") && it.name.endsWith(".so") }
+        var hasNativeLibraries = false
+        val externalLibDir =
+            if (useExternalDirectly && !nativeLibraryDir.isNullOrBlank()) {
+                File(nativeLibraryDir).takeIf { dir ->
+                    dir.isDirectory && dir.listFiles()?.any { it.isFile && it.extension == "so" } == true
                 }
-            require(abi != null || zip.entries().asSequence().none { it.name.startsWith("lib/") && it.name.endsWith(".so") }) {
-                "Plugin native libraries do not support this device ABI"
+            } else {
+                null
             }
-            if (abi != null) {
-                require(libraryDirectory.mkdir())
-                zip
-                    .entries()
-                    .asSequence()
-                    .filter { it.name.startsWith("lib/$abi/") && it.name.endsWith(".so") }
-                    .forEach { entry ->
-                        val name = entry.name.removePrefix("lib/$abi/")
-                        PackageStore.validatePath(name)
-                        require(!name.contains('/'))
-                        val library = File(libraryDirectory, name)
-                        library.outputStream().use { output ->
-                            require(library.setReadOnly())
-                            zip.getInputStream(entry).use { it.copyTo(output) }
+        val librarySearchPath =
+            if (externalLibDir != null) {
+                hasNativeLibraries = true
+                externalLibDir.absolutePath
+            } else {
+                ZipFile(artifact).use { zip ->
+                    val abi =
+                        Build.SUPPORTED_ABIS.firstOrNull { supported ->
+                            zip.entries().asSequence().any { it.name.startsWith("lib/$supported/") && it.name.endsWith(".so") }
+                        }
+                    require(abi != null || zip.entries().asSequence().none { it.name.startsWith("lib/") && it.name.endsWith(".so") }) {
+                        "Plugin native libraries do not support this device ABI"
+                    }
+                    if (abi == null) {
+                        null
+                    } else {
+                        hasNativeLibraries = true
+                        val abiEntries =
+                            zip
+                                .entries()
+                                .asSequence()
+                                .filter { it.name.startsWith("lib/$abi/") && it.name.endsWith(".so") }
+                                .toList()
+                        if (useExternalDirectly && abiEntries.all { it.method == ZipEntry.STORED }) {
+                            "${artifact.absolutePath}!/lib/$abi"
+                        } else {
+                            require(libraryDirectory.mkdir())
+                            abiEntries.forEach { entry ->
+                                val name = entry.name.removePrefix("lib/$abi/")
+                                PackageStore.validatePath(name)
+                                require(!name.contains('/'))
+                                val library = File(libraryDirectory, name)
+                                library.outputStream().use { output ->
+                                    require(library.setReadOnly())
+                                    zip.getInputStream(entry).use { it.copyTo(output) }
+                                }
+                            }
+                            libraryDirectory.absolutePath
                         }
                     }
+                }
             }
-        }
         val loader =
             NativePluginDexClassLoader(
                 artifact.absolutePath,
                 directory.absolutePath,
-                libraryDirectory.takeIf { it.isDirectory }?.absolutePath,
+                librarySearchPath,
             )
         val type = loader.loadClass(entryClass)
         require(type.classLoader === loader) { "Entry class was supplied by host" }
@@ -184,9 +215,9 @@ actual fun loadNative(
             type.getDeclaredConstructor().newInstance() as NativePlugin,
             readAsset = { name -> readNativeArtifactAsset(artifact, name, resources) },
             platformResources = resources,
-            requiresRestartForReplacement = libraryDirectory.isDirectory,
+            requiresRestartForReplacement = hasNativeLibraries,
             // Android may refresh its cached resources after this handle closes.
-            // Keep the APK available until the next process's cache cleanup.
+            // Keep the cache directory available until the next process's cache cleanup.
             close = {},
         )
     } catch (error: Throwable) {

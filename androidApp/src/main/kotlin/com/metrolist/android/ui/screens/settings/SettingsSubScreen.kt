@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.metrolist.android.LocalMiniPlayerBottomInset
@@ -86,6 +87,7 @@ fun SettingsSubScreen(
     persistentHeader: @Composable () -> Unit = {},
     contentScrollable: Boolean = true,
     compactTopBar: Boolean = false,
+    contentVerticalPadding: Dp = 16.dp,
     content: @Composable () -> Unit,
 ) {
     val scrollBehavior = rememberSettingsPageScrollBehavior(compactTopBar)
@@ -154,7 +156,7 @@ fun SettingsSubScreen(
                                 Modifier.padding(bottom = miniPlayerInset)
                             },
                         ).focusGroup()
-                        .padding(vertical = 16.dp),
+                        .padding(vertical = contentVerticalPadding),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 content()

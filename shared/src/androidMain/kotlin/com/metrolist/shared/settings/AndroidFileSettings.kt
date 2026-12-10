@@ -9,7 +9,9 @@ import com.russhwolf.settings.Settings
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class AndroidFileSettings(
     context: Context,
@@ -24,6 +26,8 @@ internal class AndroidFileSettings(
         }
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "settings-blobs").apply { isDaemon = true } }
     private val writeFailures = mutableMapOf<String, Exception>()
+    private val cache = ConcurrentHashMap<String, Any>()
+    private val pendingWrites = AtomicInteger(0)
 
     init {
         worker.submit {
@@ -41,17 +45,22 @@ internal class AndroidFileSettings(
 
     private fun mutate(
         key: String,
+        invalidateKeys: List<String> = listOf(key),
         block: () -> Unit,
     ) {
+        pendingWrites.incrementAndGet()
         val future =
             worker.submit {
                 try {
                     block()
                     writeFailures.remove(key)
                 } catch (error: Exception) {
+                    invalidateKeys.forEach(cache::remove)
                     writeFailures[key] = error
                     Log.e("Settings", "Could not persist settings blob", error)
                     throw error
+                } finally {
+                    pendingWrites.decrementAndGet()
                 }
             }
         if (Looper.myLooper() != Looper.getMainLooper()) future.get()
@@ -70,8 +79,15 @@ internal class AndroidFileSettings(
         removedKeys: Set<String>,
     ) {
         val (special, ordinary) = entries.partition { it.key in largeSettingKeys }
-        removedKeys.filter { it in largeSettingKeys }.forEach { key -> mutate(key) { files.getValue(key).delete() } }
-        special.forEach { entry -> mutate(entry.key) { write(files.getValue(entry.key), entry.value) } }
+        val removedSpecial = removedKeys.filter { it in largeSettingKeys }
+        removedSpecial.forEach { key ->
+            cache[key] = MISSING_SENTINEL
+            mutate(key) { files.getValue(key).delete() }
+        }
+        special.forEach { entry ->
+            cache[entry.key] = entry.value
+            mutate(entry.key) { write(files.getValue(entry.key), entry.value) }
+        }
         delegate.applyBatch(ordinary, removedKeys + special.map { it.key })
     }
 
@@ -80,8 +96,13 @@ internal class AndroidFileSettings(
 
     override val size: Int get() = keys.size
 
-    override fun hasKey(key: String): Boolean =
-        files[key]?.let { file -> read { file.exists() || delegate.hasKey(key) } } ?: delegate.hasKey(key)
+    override fun hasKey(key: String): Boolean {
+        val file = files[key] ?: return delegate.hasKey(key)
+        if (pendingWrites.get() == 0) {
+            cache[key]?.let { return it !== MISSING_SENTINEL }
+        }
+        return getStringOrNull(key) != null
+    }
 
     override fun getString(
         key: String,
@@ -90,7 +111,22 @@ internal class AndroidFileSettings(
 
     override fun getStringOrNull(key: String): String? {
         val file = files[key] ?: return delegate.getStringOrNull(key)
-        return read { if (file.exists()) file.openRead().bufferedReader().use { it.readText() } else delegate.getStringOrNull(key) }
+        if (pendingWrites.get() == 0) {
+            cache[key]?.let { cached -> return if (cached === MISSING_SENTINEL) null else cached as String }
+        }
+        return read {
+            val fileExists = file.exists()
+            val resolved =
+                if (fileExists) {
+                    file.openRead().bufferedReader().use { it.readText() }
+                } else {
+                    delegate.getStringOrNull(key)
+                }
+            if (fileExists || resolved == null) {
+                cache[key] = resolved ?: MISSING_SENTINEL
+            }
+            resolved
+        }
     }
 
     override fun putString(
@@ -101,6 +137,7 @@ internal class AndroidFileSettings(
         if (file == null) {
             delegate.putString(key, value)
         } else {
+            cache[key] = value
             mutate(key) {
                 write(file, value)
                 if (delegate.hasKey(key)) delegate.remove(key)
@@ -113,6 +150,7 @@ internal class AndroidFileSettings(
         if (file == null) {
             delegate.remove(key)
         } else {
+            cache[key] = MISSING_SENTINEL
             mutate(key) {
                 if (delegate.hasKey(key)) delegate.remove(key)
                 file.delete()
@@ -121,7 +159,9 @@ internal class AndroidFileSettings(
     }
 
     override fun clear() {
-        mutate("clear") {
+        cache.clear()
+        files.keys.forEach { cache[it] = MISSING_SENTINEL }
+        mutate("clear", files.keys.toList()) {
             delegate.clear()
             files.values.forEach(AtomicFile::delete)
             writeFailures.clear()
@@ -148,5 +188,9 @@ internal class AndroidFileSettings(
             file.failWrite(output)
             throw error
         }
+    }
+
+    private companion object {
+        val MISSING_SENTINEL = Any()
     }
 }

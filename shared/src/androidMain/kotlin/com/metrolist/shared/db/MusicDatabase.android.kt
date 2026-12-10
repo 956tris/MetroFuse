@@ -9,8 +9,13 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
+import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import androidx.sqlite.execSQL
 import kotlinx.coroutines.Dispatchers
+
+@Volatile
+private var checkedDatabaseStamp: String? = null
 
 actual fun getDatabaseBuilder(context: Any?): RoomDatabase.Builder<MusicDatabase> {
     val appContext = context as? Context ?: throw IllegalArgumentException("Context is required for Android")
@@ -21,8 +26,17 @@ actual fun getDatabaseBuilder(context: Any?): RoomDatabase.Builder<MusicDatabase
             context = appContext,
             name = dbFile.absolutePath,
         ).setDriver(AndroidSQLiteDriver())
+        .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
         .setQueryCoroutineContext(Dispatchers.IO)
-        .addMigrations(
+        .addCallback(
+            object : RoomDatabase.Callback() {
+                override suspend fun onOpen(connection: SQLiteConnection) {
+                    connection.execSQL("PRAGMA synchronous = NORMAL")
+                    connection.execSQL("PRAGMA temp_store = MEMORY")
+                    connection.execSQL("PRAGMA cache_size = -8000")
+                }
+            },
+        ).addMigrations(
             MIGRATION_36_37,
             MIGRATION_37_38,
             MIGRATION_38_39,
@@ -58,10 +72,13 @@ actual fun getDatabaseBuilder(context: Any?): RoomDatabase.Builder<MusicDatabase
 fun checkAndroidDatabaseVersion(context: Context) {
     val dbFile = context.getDatabasePath("song.db")
     if (dbFile.isFile) {
+        val stamp = "${dbFile.absolutePath}:${dbFile.length()}:${dbFile.lastModified()}"
+        if (checkedDatabaseStamp == stamp) return
         val version =
             runCatching {
                 SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY) { }.use { it.version }
             }.getOrNull()
         version?.let(::checkDatabaseVersion)
+        checkedDatabaseStamp = stamp
     }
 }

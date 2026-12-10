@@ -38,6 +38,17 @@ internal val bridgeCodec =
         coerceInputValues = true
     }
 
+data class ExternalNativePlugin(
+    val packageName: String,
+    val apkFile: File,
+    val nativeLibraryDir: File?,
+    val lastUpdateTime: Long,
+)
+
+fun interface ExternalPluginProvider {
+    fun discover(): List<ExternalNativePlugin>
+}
+
 data class PluginStatus(
     val manifest: Manifest,
     val directory: File,
@@ -46,7 +57,13 @@ data class PluginStatus(
     val phase: LifecyclePhase = LifecyclePhase.INSTALLED,
     val history: List<LifecycleTransition> =
         listOf(LifecycleTransition(LifecyclePhase.DISCOVERED), LifecycleTransition(LifecyclePhase.INSTALLED)),
-)
+    val androidPackageName: String? = null,
+    val externalApkPath: String? = null,
+    val externalNativeLibDir: String? = null,
+    val externalLastUpdateTime: Long = 0L,
+) {
+    val isSystemInstalledApk: Boolean get() = androidPackageName != null
+}
 
 private interface JavaScriptBoundService : JsonService
 
@@ -58,6 +75,7 @@ class Runtime(
     private val hostVersion: String? = null,
     private val credentialStore: CredentialStore = UnavailableCredentialStore,
     private val onPluginFailure: (PluginFailure) -> Unit = {},
+    private val externalPluginProvider: ExternalPluginProvider? = null,
 ) {
     private val runtimeJob = SupervisorJob(parentScope.coroutineContext[Job])
     val scope = CoroutineScope(parentScope.coroutineContext + runtimeJob)
@@ -216,6 +234,7 @@ class Runtime(
     private var failureCounts = emptyMap<String, Int>()
     private var riskDepth = 0
     private val store = PackageStore(File(storage, "installed"), platform)
+    private val externalRoot = File(storage, "external-apks")
     private var restoring = false
     private var desiredEnabled = emptySet<String>()
     private val closing = AtomicBoolean(false)
@@ -469,33 +488,45 @@ class Runtime(
                         coroutineScope {
                             installedDirs
                                 .map { dir ->
-                                    async(Dispatchers.IO) { dir to runCatching { store.verify(dir) } }
+                                    async(Dispatchers.IO) {
+                                        dir to
+                                            try {
+                                                Result.success(store.verify(dir))
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (error: Exception) {
+                                                Result.failure(error)
+                                            }
+                                    }
                                 }.awaitAll()
                         }
                     val verifiedDirectories = mutableSetOf<File>()
-                    for ((dir, result) in verified) {
-                        val error = result.exceptionOrNull()
-                        if (error == null) {
-                            addDirectory(dir)
-                            verifiedDirectories += dir.canonicalFile
-                        } else {
-                            // Keep broken installations manageable; recovery must not require deleting app data.
-                            val manifest =
-                                runCatching {
-                                    codec.decodeFromString<Manifest>(
-                                        File(dir, "manifest.json").readText(),
-                                    )
-                                }.getOrNull()
-                            val safe =
-                                manifest?.takeIf { it.id == dir.name }
-                                    ?: Manifest(dir.name, "Invalid package: ${dir.name}", "0.0.0", "Unknown", runtime = "invalid")
-                            plugins.update {
-                                it.filterNot { p -> p.manifest.id == safe.id } +
-                                    PluginStatus(safe, dir, "Failed", error.toString(), LifecyclePhase.FAILED)
-                            }
-                            log("host", "Installed package ${dir.name} rejected: $error")
-                        }
+                    verified.forEach { (dir, result) ->
+                        result.fold(
+                            onSuccess = {
+                                addDirectory(dir)
+                                verifiedDirectories += dir.canonicalFile
+                            },
+                            onFailure = { e ->
+                                // Keep broken installations manageable; recovery must not require deleting app data.
+                                val manifest =
+                                    runCatching {
+                                        codec.decodeFromString<Manifest>(
+                                            File(dir, "manifest.json").readText(),
+                                        )
+                                    }.getOrNull()
+                                val safe =
+                                    manifest?.takeIf { it.id == dir.name }
+                                        ?: Manifest(dir.name, "Invalid package: ${dir.name}", "0.0.0", "Unknown", runtime = "invalid")
+                                plugins.update {
+                                    it.filterNot { p -> p.manifest.id == safe.id } +
+                                        PluginStatus(safe, dir, "Failed", e.toString(), LifecyclePhase.FAILED)
+                                }
+                                log("host", "Installed package ${dir.name} rejected: $e")
+                            },
+                        )
                     }
+                    syncExternalPluginsLocked(allowAutoReactivate = false)
                     if (!recovery.value && !uiRecovery.isPluginStartupBlocked) {
                         val pending = desiredEnabled.toMutableSet()
                         while (pending.isNotEmpty()) {
@@ -650,6 +681,9 @@ class Runtime(
                     } finally {
                         scratch.deleteRecursively()
                     }
+                }
+                require(!previous.isSystemInstalledApk) {
+                    "Plugin is installed as an Android app (${previous.androidPackageName}); update or uninstall the app from Android instead"
                 }
                 require(previous.directory.canonicalFile == destination.canonicalFile) { "Only managed packages can be updated" }
                 require(
@@ -868,6 +902,154 @@ class Runtime(
             registry.audioSources().count { it.owner != "builtin" },
         )
 
+    /** Synchronize external Android-installed plugin APKs with the active runtime. */
+    suspend fun refreshExternalPlugins() =
+        withContext(Dispatchers.IO) {
+            if (externalPluginProvider == null || !initialized || closing.get()) return@withContext
+            packageOperations.withLock {
+                if (!initialized || closing.get()) return@withLock
+                syncExternalPluginsLocked(allowAutoReactivate = true)
+            }
+        }
+
+    private suspend fun syncExternalPluginsLocked(allowAutoReactivate: Boolean) {
+        val provider = externalPluginProvider ?: return
+        val discovered =
+            try {
+                provider.discover()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                log("host", "External plugin discovery failed: $error")
+                return
+            }
+        val managedIds = plugins.value.filterNot { it.isSystemInstalledApk }.mapTo(mutableSetOf()) { it.manifest.id }
+        val discoveredByPkg = discovered.associateBy { it.packageName }
+
+        var removedAny = false
+        val removed = plugins.value.filter { it.isSystemInstalledApk && it.androidPackageName !in discoveredByPkg }
+        for (existing in removed) {
+            val dependents = plugins.value.filter { it.state == "Enabled" && existing.manifest.id in it.manifest.dependencies }
+            dependents.forEach { dep -> runCatching { disable(dep.manifest.id) } }
+            gate.withLock {
+                stop(existing.manifest.id)
+                plugins.update { it.filterNot { p -> p.manifest.id == existing.manifest.id } }
+                registry.graph(plugins.value.map { it.manifest })
+            }
+            runCatching {
+                if (existing.directory.canonicalFile.parentFile == externalRoot.canonicalFile) {
+                    existing.directory.deleteRecursively()
+                }
+            }
+            desiredEnabled = desiredEnabled - existing.manifest.id
+            removedAny = true
+            log("host", "Removed uninstalled Android plugin ${existing.manifest.id} (${existing.androidPackageName})")
+        }
+        if (removedAny) {
+            saveConfiguration()
+            refreshMetadata()
+        }
+
+        for (ext in discovered) {
+            val existingForPkg = plugins.value.firstOrNull { it.androidPackageName == ext.packageName }
+            val unchanged =
+                existingForPkg != null &&
+                    existingForPkg.externalLastUpdateTime == ext.lastUpdateTime &&
+                    existingForPkg.externalApkPath == ext.apkFile.absolutePath &&
+                    existingForPkg.phase != LifecyclePhase.FAILED &&
+                    File(existingForPkg.directory, "manifest.json").isFile
+            if (unchanged) continue
+
+            val peeked = PackageStore.peekExternalManifest(ext.apkFile)
+            val targetId = peeked?.id ?: ext.packageName
+            if (targetId in managedIds) {
+                log("host", "Skipping Android-installed plugin ${ext.packageName} ($targetId): managed copy already installed")
+                continue
+            }
+            val cacheDir = File(externalRoot, targetId)
+            try {
+                val previous = plugins.value.firstOrNull { it.manifest.id == targetId }
+                if (previous != null && !previous.isSystemInstalledApk) {
+                    log("host", "Skipping Android-installed plugin ${ext.packageName} ($targetId): managed copy already installed")
+                    continue
+                }
+                val wasEnabled = previous?.state == "Enabled"
+                if (wasEnabled && allowAutoReactivate) {
+                    disable(targetId)
+                }
+                val stamp = "${ext.packageName}:${ext.lastUpdateTime}:${ext.apkFile.length()}:${ext.apkFile.absolutePath}"
+                val manifest = PackageStore.prepareExternalApk(ext.apkFile, cacheDir, platform, stamp)
+                if (manifest.id in managedIds) {
+                    log("host", "Skipping Android-installed plugin ${ext.packageName} (${manifest.id}): managed copy already installed")
+                    continue
+                }
+                manifest.minimumHostVersion?.let { minimum ->
+                    val current = requireNotNull(hostVersion) { "Host version is unavailable; cannot validate minimum host version" }
+                    require(
+                        SemVer.parse(current.substringBefore('-')) >= SemVer.parse(minimum),
+                    ) { "Plugin requires host >= $minimum; installed $current" }
+                }
+                val finalDir =
+                    if (manifest.id == targetId) {
+                        cacheDir
+                    } else {
+                        File(externalRoot, manifest.id).also { renamed ->
+                            if (renamed.exists()) renamed.deleteRecursively()
+                            cacheDir.renameTo(renamed)
+                        }
+                    }
+                gate.withLock {
+                    require(sessions[manifest.id] == null) { "Disable before replacing this plugin" }
+                    settingsStores.remove(manifest.id)
+                    plugins.update {
+                        it.filterNot { p -> p.manifest.id == manifest.id || p.androidPackageName == ext.packageName } +
+                            PluginStatus(
+                                manifest = manifest,
+                                directory = finalDir,
+                                androidPackageName = ext.packageName,
+                                externalApkPath = ext.apkFile.absolutePath,
+                                externalNativeLibDir = ext.nativeLibraryDir?.absolutePath,
+                                externalLastUpdateTime = ext.lastUpdateTime,
+                            )
+                    }
+                    registry.graph(plugins.value.map { it.manifest })
+                }
+                if (wasEnabled && allowAutoReactivate) {
+                    if (manifest.id in nativeRestartRequiredIds) {
+                        status(manifest.id, "Installed", "Restart MetroFuse to load the updated native plugin")
+                    } else {
+                        enable(manifest.id)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val fallback =
+                    peeked?.takeIf { it.id !in managedIds }
+                        ?: Manifest(ext.packageName, ext.packageName, "0.0.0", "Unknown", runtime = "kotlin")
+                if (fallback.id in managedIds) continue
+                gate.withLock {
+                    if (sessions.containsKey(fallback.id)) stop(fallback.id)
+                    plugins.update {
+                        it.filterNot { p -> p.manifest.id == fallback.id || p.androidPackageName == ext.packageName } +
+                            PluginStatus(
+                                manifest = fallback,
+                                directory = File(externalRoot, fallback.id),
+                                state = "Failed",
+                                error = error.message ?: error.toString(),
+                                phase = LifecyclePhase.FAILED,
+                                androidPackageName = ext.packageName,
+                                externalApkPath = ext.apkFile.absolutePath,
+                                externalNativeLibDir = ext.nativeLibraryDir?.absolutePath,
+                                externalLastUpdateTime = ext.lastUpdateTime,
+                            )
+                    }
+                }
+                log("host", "Android plugin ${ext.packageName} rejected: $error")
+            }
+        }
+    }
+
     /** Early feasibility entry point; the package installer calls this after validation. */
     suspend fun addDirectory(directory: File): Manifest =
         withContext(Dispatchers.IO) {
@@ -941,8 +1123,18 @@ class Runtime(
                     if (p.manifest.runtime == "javascript") session.startJs()
                     if (p.manifest.runtime == "kotlin") {
                         require(isSupportedComposeAbi(p.manifest.composeAbi)) { "Native Compose ABI mismatch: rebuild plugin with $COMPOSE_ABI" }
-                        val file = File(p.directory, if (platform == "desktop") "native/plugin.jar" else "native/plugin.apk")
-                        session.native = loadNative(file.absolutePath, requireNotNull(p.manifest.entryClass))
+                        session.native =
+                            if (p.externalApkPath != null) {
+                                loadNative(
+                                    path = p.externalApkPath,
+                                    entryClass = requireNotNull(p.manifest.entryClass),
+                                    nativeLibraryDir = p.externalNativeLibDir,
+                                    isInstalledApk = true,
+                                )
+                            } else {
+                                val file = File(p.directory, if (platform == "desktop") "native/plugin.jar" else "native/plugin.apk")
+                                loadNative(file.absolutePath, requireNotNull(p.manifest.entryClass))
+                            }
                         if (session.native!!.requiresRestartForReplacement) nativeRestartRequiredIds.add(id)
                         withTimeout(30000) { session.native!!.plugin.start(session.context) }
                     }

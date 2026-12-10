@@ -467,12 +467,7 @@ fun MetrolistApp(
         val appBackground = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface
         val horizontalSystemBars = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
         val playerBackgroundOpaque = MaterialTheme.colorScheme.surfaceContainer.alpha == 1f
-        val deviceConnectState by AndroidDeviceConnect.manager.state.collectAsState()
-        DeviceConnectPairingHost(
-            state = deviceConnectState,
-            onApprovePairing = AndroidDeviceConnect.manager::approvePairing,
-            onRejectPairing = AndroidDeviceConnect.manager::rejectPairing,
-        )
+        AndroidDeviceConnectPairingOverlay()
         val initialStartRoute = remember { resolveAndPersistStartupScreen() }
         val topLevelRoutes = remember { setOf(Screen.Home, Screen.Search, Screen.Library, Screen.EasterEgg) }
         val navigationState =
@@ -550,18 +545,22 @@ fun MetrolistApp(
         var updatePrompt by remember { mutableStateOf<GitHubRelease?>(null) }
         var installedReleaseNotes by remember { mutableStateOf<GitHubRelease?>(null) }
         val updateScope = rememberCoroutineScope()
-        val appUpdateState by AppUpdateManager.state.collectAsState()
-        val hasPendingUpdate =
-            when (val state = appUpdateState) {
-                is AppUpdateState.Available,
-                is AppUpdateState.Downloading,
-                is AppUpdateState.Downloaded,
-                -> true
+        val hasPendingUpdate by
+            remember {
+                AppUpdateManager.state
+                    .map { state ->
+                        when (state) {
+                            is AppUpdateState.Available,
+                            is AppUpdateState.Downloading,
+                            is AppUpdateState.Downloaded,
+                            -> true
 
-                is AppUpdateState.Error -> state.release != null
+                            is AppUpdateState.Error -> state.release != null
 
-                else -> false
-            }
+                            else -> false
+                        }
+                    }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = false)
 
         LaunchedEffect(Unit) {
             if (!App.claimStartupUpdateCheck()) return@LaunchedEffect
@@ -687,7 +686,6 @@ fun MetrolistApp(
                     ),
                 )
             }
-        val downloadRequests by downloadManager.requests.collectAsState()
 
         val currentSong by playerConnection.currentSong.collectAsState(initial = null)
         val isPlaying by playerConnection.isPlaying.collectAsState()
@@ -1310,30 +1308,11 @@ fun MetrolistApp(
                         }
                     }
 
-                    val isPlayerConnected by playerConnection.isConnected.collectAsState()
-                    val videoPlayer = if (isPlayerConnected) playerConnection.videoPlayer else null
-                    val playbackResource by playerConnection.currentPlaybackResource.collectAsState()
-                    val isVideoModeActive by playerConnection.isVideoModeActive.collectAsState()
-                    val isVideoViewerVisible by playerConnection.isVideoViewerVisible.collectAsState()
-                    val activity = remember(context) { context.findActivity() }
-                    val videoSize = videoPlayer?.videoSize
-                    val hasVideo =
-                        shouldShowMusicVideoSurface(
-                            isVideoModeActive = isVideoModeActive,
-                            isVideoViewerVisible = isVideoViewerVisible,
-                            hasVideo = playbackResource?.hasVideo == true,
-                        )
-
-                    LaunchedEffect(isInPipMode, isPlaying, videoSize, hasVideo) {
-                        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            PictureInPictureHelper.updatePictureInPictureParams(
-                                activity = activity,
-                                isPlaying = isPlaying,
-                                videoSize = videoSize,
-                                hasVideo = hasVideo,
-                            )
-                        }
-                    }
+                    PictureInPictureParamsEffect(
+                        playerConnection = playerConnection,
+                        isInPipMode = isInPipMode,
+                        isPlaying = isPlaying,
+                    )
 
                     Box(Modifier.fillMaxSize()) {
                         val playerHandlesBack by remember(playerBottomSheetState) {
@@ -1472,18 +1451,12 @@ fun MetrolistApp(
                                                             )
                                                         }
                                                     }
-                                                    if (navigationState.topLevelRoute == Screen.Library &&
-                                                        downloadRequests.any { it.state.isRunnable }
-                                                    ) {
-                                                        TopBarIconButton(
+                                                    if (navigationState.topLevelRoute == Screen.Library) {
+                                                        LibraryDownloadsTopBarAction(
+                                                            downloadManager = downloadManager,
                                                             floating = useFloatingTopBar,
                                                             onClick = { navigator.navigate(Screen.Downloads) },
-                                                        ) {
-                                                            Icon(
-                                                                MetrolistIcons.Outlined.Download,
-                                                                contentDescription = stringResource(Res.string.downloads),
-                                                            )
-                                                        }
+                                                        )
                                                     }
                                                     if (Settings.shared.devtoolsUnlocked) {
                                                         TopBarIconButton(
@@ -1956,35 +1929,11 @@ fun MetrolistApp(
                     BottomSheetMenu(state = menuState)
 
                     if (isInPipMode) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .zIndex(999f)
-                                    .windowInsetsPadding(horizontalSystemBars.only(WindowInsetsSides.Horizontal))
-                                    .background(Color.Black),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (hasVideo && videoPlayer != null) {
-                                MusicVideoSurface(
-                                    player = videoPlayer,
-                                    artworkUrl = currentSong?.thumbnail,
-                                    modifier = Modifier.fillMaxSize(),
-                                    fillContainer = true,
-                                    useSurfaceView = true,
-                                    showControls = false,
-                                    isPip = true,
-                                    cornerRadius = 0.dp,
-                                )
-                            } else {
-                                AsyncImage(
-                                    url = currentSong?.thumbnail,
-                                    contentDescription = currentSong?.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
+                        PictureInPictureOverlay(
+                            playerConnection = playerConnection,
+                            currentSong = currentSong,
+                            horizontalSystemBars = horizontalSystemBars,
+                        )
                     }
                 }
             }
@@ -2841,6 +2790,121 @@ private fun NavigationContentProvider(
         LocalMiniPlayerBottomInset provides miniPlayerInset(),
         *values,
     ) { NavSharedTransitionLayout(content = content) }
+}
+
+@Composable
+private fun AndroidDeviceConnectPairingOverlay() {
+    val deviceConnectState by AndroidDeviceConnect.manager.state.collectAsState()
+    DeviceConnectPairingHost(
+        state = deviceConnectState,
+        onApprovePairing = AndroidDeviceConnect.manager::approvePairing,
+        onRejectPairing = AndroidDeviceConnect.manager::rejectPairing,
+    )
+}
+
+@Composable
+private fun LibraryDownloadsTopBarAction(
+    downloadManager: SongDownloadManager,
+    floating: Boolean,
+    onClick: () -> Unit,
+) {
+    val hasRunnableDownloads by
+        remember(downloadManager) {
+            downloadManager.requests
+                .map { requests -> requests.any { it.state.isRunnable } }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = false)
+    if (hasRunnableDownloads) {
+        TopBarIconButton(
+            floating = floating,
+            onClick = onClick,
+        ) {
+            Icon(
+                MetrolistIcons.Outlined.Download,
+                contentDescription = stringResource(Res.string.downloads),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PictureInPictureParamsEffect(
+    playerConnection: PlayerConnection,
+    isInPipMode: Boolean,
+    isPlaying: Boolean,
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() } ?: return
+    val isPlayerConnected by playerConnection.isConnected.collectAsState()
+    val videoPlayer = if (isPlayerConnected) playerConnection.videoPlayer else null
+    val playbackResource by playerConnection.currentPlaybackResource.collectAsState()
+    val isVideoModeActive by playerConnection.isVideoModeActive.collectAsState()
+    val isVideoViewerVisible by playerConnection.isVideoViewerVisible.collectAsState()
+    val videoSize = videoPlayer?.videoSize
+    val hasVideo =
+        shouldShowMusicVideoSurface(
+            isVideoModeActive = isVideoModeActive,
+            isVideoViewerVisible = isVideoViewerVisible,
+            hasVideo = playbackResource?.hasVideo == true,
+        )
+    LaunchedEffect(isInPipMode, isPlaying, videoSize, hasVideo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PictureInPictureHelper.updatePictureInPictureParams(
+                activity = activity,
+                isPlaying = isPlaying,
+                videoSize = videoSize,
+                hasVideo = hasVideo,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PictureInPictureOverlay(
+    playerConnection: PlayerConnection,
+    currentSong: SongItem?,
+    horizontalSystemBars: WindowInsets,
+) {
+    val isPlayerConnected by playerConnection.isConnected.collectAsState()
+    val videoPlayer = if (isPlayerConnected) playerConnection.videoPlayer else null
+    val playbackResource by playerConnection.currentPlaybackResource.collectAsState()
+    val isVideoModeActive by playerConnection.isVideoModeActive.collectAsState()
+    val isVideoViewerVisible by playerConnection.isVideoViewerVisible.collectAsState()
+    val hasVideo =
+        shouldShowMusicVideoSurface(
+            isVideoModeActive = isVideoModeActive,
+            isVideoViewerVisible = isVideoViewerVisible,
+            hasVideo = playbackResource?.hasVideo == true,
+        )
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .zIndex(999f)
+                .windowInsetsPadding(horizontalSystemBars.only(WindowInsetsSides.Horizontal))
+                .background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (hasVideo && videoPlayer != null) {
+            MusicVideoSurface(
+                player = videoPlayer,
+                artworkUrl = currentSong?.thumbnail,
+                modifier = Modifier.fillMaxSize(),
+                fillContainer = true,
+                useSurfaceView = true,
+                showControls = false,
+                isPip = true,
+                cornerRadius = 0.dp,
+            )
+        } else {
+            AsyncImage(
+                url = currentSong?.thumbnail,
+                contentDescription = currentSong?.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
 }
 
 val LocalImmersiveContent = staticCompositionLocalOf<MutableState<Boolean>> { mutableStateOf(false) }

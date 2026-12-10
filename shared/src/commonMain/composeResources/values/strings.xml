@@ -5559,6 +5559,7 @@
     <string name="plugins_unsupported_ui">Unsupported plugin control: %1$s</string>
     <string name="plugins_native">Native Kotlin</string>
     <string name="plugins_javascript">Universal JavaScript</string>
+    <string name="plugins_android_app">Android app</string>
     <string name="plugins_apply">Apply</string>
     <string name="local_music_title">Local music</string>
     <string name="local_music_summary">Play music from your folders without an internet connection or plugins.</string>
@@ -5579,9 +5580,9 @@
     <string name="music_frontend_offline_summary">Only local and downloaded music can play in Offline.</string>
     <string name="swap_artwork_lyrics_sides">Swap artwork and lyrics sides</string>
     <string name="plugin_order_title">Order</string>
-    <string name="plugin_order_summary">Drag a handle or open its move actions. Plugins at the top get priority after their dependencies.</string>
-    <string name="plugin_order_provider_summary">Hold and drag a handle within a provider group. Providers are tried from top to bottom, after their dependencies. This overrides the plugin order for that group.</string>
-    <string name="plugin_order_handle">Reorder %1$s, position %2$d of %3$d. Open for move actions, or use Alt and the arrow keys.</string>
+    <string name="plugin_order_summary">Drag to reorder. Plugins at the top get priority after their dependencies.</string>
+    <string name="plugin_order_provider_summary">Drag within a provider group to set priority. Providers are tried from top to bottom, after their dependencies. This overrides the plugin order for that group.</string>
+    <string name="plugin_order_handle">Drag to reorder %1$s, position %2$d of %3$d.</string>
     <string name="plugin_order_move_up">Move earlier</string>
     <string name="plugin_order_move_down">Move later</string>
     <string name="spotify_related_artists">Related artists</string>

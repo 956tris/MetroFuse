@@ -166,6 +166,81 @@ class PackageStore(private val root: File, private val platform: String) {
     }
 
     companion object {
+        fun peekExternalManifest(apkFile: File): Manifest? =
+            runCatching {
+                ZipFile(apkFile).use { zip ->
+                    val entry = zip.getEntry("assets/metrofuse/manifest.json") ?: return@use null
+                    val bytes = zip.getInputStream(entry).use { readBounded(it, 128 * 1024) }
+                    decodeManifest(bytes.decodeToString())
+                }
+            }.getOrNull()
+
+        fun prepareExternalApk(
+            apkFile: File,
+            cacheDir: File,
+            platform: String,
+            stamp: String,
+        ): Manifest {
+            val stampFile = File(cacheDir, ".external-stamp")
+            val cachedManifest = File(cacheDir, "manifest.json")
+            if (cacheDir.isDirectory && stampFile.isFile && cachedManifest.isFile &&
+                runCatching { stampFile.readText() == stamp }.getOrDefault(false)
+            ) {
+                val existing = readManifest(cachedManifest)
+                require(existing.runtime == "kotlin") { "Native artifacts require runtime kotlin" }
+                validateManifest(existing, platform)
+                return existing
+            }
+            val parent = requireNotNull(cacheDir.parentFile) { "Invalid external APK cache directory" }
+            require(parent.mkdirs() || parent.isDirectory) { "Cannot create external APK cache directory" }
+            val staging = File(parent, ".staging-${UUID.randomUUID()}")
+            require(staging.mkdir()) { "Cannot create external APK staging directory" }
+            try {
+                ZipFile(apkFile).use { zip ->
+                    val manifestPath = "assets/metrofuse/manifest.json"
+                    val manifestEntry = requireNotNull(zip.getEntry(manifestPath)) { "Missing $manifestPath" }
+                    val manifestBytes = zip.getInputStream(manifestEntry).use { readBounded(it, 128 * 1024) }
+                    val manifest = decodeManifest(manifestBytes.decodeToString())
+                    require(manifest.runtime == "kotlin") { "Native artifacts require runtime kotlin" }
+                    validateManifest(manifest, platform)
+                    val integrity = mutableMapOf<String, String>()
+                    var total = 0L
+                    val names = mutableSetOf<String>()
+                    val entries = zip.entries().asSequence().toList()
+                    require(entries.size <= 8192) { "Native archive has too many entries" }
+                    entries.forEach { entry ->
+                        val name = entry.name.removeSuffix("/")
+                        validatePath(name)
+                        require(names.add(name.lowercase())) { "Duplicate or case-colliding native path" }
+                        if (entry.isDirectory) return@forEach
+                        require(entry.size in 0..256L * 1024 * 1024) { "Native archive size limit" }
+                        total += entry.size
+                        require(total <= 512L * 1024 * 1024) { "Native archive size limit" }
+                        if (name.matches(Regex("classes(?:[2-9]|[1-9][0-9]+)?\\.dex"))) {
+                            validateDex(zip.getInputStream(entry).use { readBounded(it, 128 * 1024 * 1024) })
+                        }
+                        if (name.startsWith("assets/") && name != manifestPath) {
+                            val target = File(staging, name)
+                            val targetParent = requireNotNull(target.parentFile)
+                            require(targetParent.mkdirs() || targetParent.isDirectory)
+                            zip.getInputStream(entry).use { source ->
+                                target.outputStream().use { copyBounded(source, it, 16L * 1024 * 1024) }
+                            }
+                            integrity[name] = sha256(target)
+                        }
+                    }
+                    require(zip.getEntry("classes.dex") != null) { "APK contains no classes.dex" }
+                    File(staging, "manifest.json").writeText(codec.encodeToString(manifest.copy(integrity = integrity)))
+                    File(staging, ".external-stamp").writeText(stamp)
+                    if (cacheDir.exists()) require(cacheDir.deleteRecursively()) { "Cannot clear stale external APK cache" }
+                    require(staging.renameTo(cacheDir)) { "Cannot commit external APK metadata cache" }
+                    return manifest.copy(integrity = integrity)
+                }
+            } finally {
+                if (staging.exists()) staging.deleteRecursively()
+            }
+        }
+
         fun validateManifest(manifest: Manifest, platform: String) {
             require(manifest.id.matches(Regex("[a-z][a-z0-9.-]{2,79}")) && !manifest.id.contains("..")) { "Invalid plugin ID" }
             require(manifest.id != "builtin" && !manifest.id.startsWith("builtin.")) { "The built-in owner namespace is reserved" }
@@ -227,6 +302,8 @@ class PackageStore(private val root: File, private val platform: String) {
             require(parts.size <= 16 && parts.all { it.isNotEmpty() && it != "." && it != ".." && !it.endsWith('.') && !it.endsWith(' ') && it.none { c -> c.code < 32 || c in "<>\"|?*" } && !reserved.matches(it) }) { "Unsafe package path" }
         }
 
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
         fun sha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->
@@ -237,12 +314,19 @@ class PackageStore(private val root: File, private val platform: String) {
                     digest.update(buffer, 0, count)
                 }
             }
-            return digest.digest().joinToString("") { "%02x".format(it) }
+            val bytes = digest.digest()
+            val chars = CharArray(bytes.size * 2)
+            for (index in bytes.indices) {
+                val value = bytes[index].toInt() and 0xFF
+                chars[index * 2] = HEX_CHARS[value ushr 4]
+                chars[index * 2 + 1] = HEX_CHARS[value and 0x0F]
+            }
+            return String(chars)
         }
 
         private fun copyBounded(input: InputStream, output: OutputStream, maximum: Long) {
             var size = 0L
-            val buffer = ByteArray(8192)
+            val buffer = ByteArray(65536)
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
