@@ -33,6 +33,7 @@ import dev.nucleusframework.share.ShareException
 import dev.nucleusframework.share.ShareSheet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +45,15 @@ import org.jetbrains.compose.resources.getString
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 
+internal fun shouldCheckForDesktopUpdateAtStartup(
+    isOffline: Boolean,
+    automaticChecksEnabled: Boolean,
+    manualCheckRequested: Boolean,
+    lastAttemptMs: Long,
+    nowMs: Long,
+): Boolean =
+    !isOffline && automaticChecksEnabled && !manualCheckRequested && desktopUpdateCheckIsDue(lastAttemptMs, nowMs)
+
 object AppState {
     val directCanvasProvider by lazy { DirectCanvasProvider(GlobalYouTube.client) }
     val animatedArtworkService by lazy { AnimatedArtworkService(GlobalYouTube.client).also(AppleMusicAlbumArtworkStore::attach) }
@@ -54,17 +64,28 @@ object AppState {
     private val immediateUpdateTrigger = CompletableDeferred<Unit>()
 
     private val updateInitialization: Job =
-        scope.launch(Dispatchers.IO) {
-            withTimeoutOrNull(3_000L) { immediateUpdateTrigger.await() }
+        scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val cached = DesktopUpdateManager.cachedReleases()
             withContext(Dispatchers.Main) { applyReleases(cached) }
-            if (Settings.shared.checkForUpdates &&
-                !immediateUpdateTrigger.isCompleted &&
-                desktopUpdateCheckIsDue(Settings.shared.lastUpdateCheckAttemptTimestamp, System.currentTimeMillis())
+        }
+
+    fun scheduleStartupUpdateCheck() {
+        scope.launch {
+            if (withTimeoutOrNull(3_000L) { immediateUpdateTrigger.await() } != null) return@launch
+            updateInitialization.join()
+            val settings = Settings.shared
+            if (shouldCheckForDesktopUpdateAtStartup(
+                    isOffline = settings.offlineMode,
+                    automaticChecksEnabled = settings.checkForUpdates,
+                    manualCheckRequested = immediateUpdateTrigger.isCompleted,
+                    lastAttemptMs = settings.lastUpdateCheckAttemptTimestamp,
+                    nowMs = System.currentTimeMillis(),
+                )
             ) {
-                withContext(Dispatchers.Main) { checkForUpdates(notify = true) }
+                checkForUpdates(notify = true)
             }
         }
+    }
 
     private suspend fun applyReleases(releases: List<GitHubDesktopRelease>) {
         UiState.updateReleases = releases

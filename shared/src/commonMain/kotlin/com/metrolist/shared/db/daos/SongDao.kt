@@ -18,6 +18,7 @@ import com.metrolist.shared.db.entities.AlbumEntity
 import com.metrolist.shared.db.entities.Artist
 import com.metrolist.shared.db.entities.ArtistEntity
 import com.metrolist.shared.db.entities.EpisodeListeningProgress
+import com.metrolist.shared.db.entities.LyricsEntity
 import com.metrolist.shared.db.entities.PlaylistSongMap
 import com.metrolist.shared.db.entities.PodcastEntity
 import com.metrolist.shared.db.entities.Song
@@ -42,6 +43,28 @@ data class SongCustomMetadata(
 data class SongDuration(
     val id: String,
     val duration: Long,
+)
+
+data class LocalSongScanEntry(
+    val id: String,
+    val dateModified: LocalDateTime?,
+    val isUnavailable: Boolean,
+)
+
+data class LocalAlbumTrack(
+    val id: String,
+    val albumId: String,
+    val albumName: String?,
+    val title: String,
+    val year: Int?,
+    val thumbnailUrl: String?,
+    val duration: Int,
+    val discNumber: Int?,
+    val trackNumber: Int?,
+    val albumArtist: String?,
+    val artistId: String?,
+    val previousPosition: Int?,
+    val isUnavailable: Boolean,
 )
 
 private const val SQLITE_MAX_BIND_PARAMETERS = 999
@@ -302,6 +325,41 @@ interface SongDao {
 
     @Upsert
     suspend fun upsertAlbumArtists(maps: List<AlbumArtistMap>)
+
+    @Upsert
+    suspend fun upsertLocalAlbumTracks(maps: List<SongAlbumMap>)
+
+    @Query("SELECT id, dateModified, isUnavailable FROM song WHERE isLocal = 1")
+    suspend fun localSongScanEntries(): List<LocalSongScanEntry>
+
+    @Query("UPDATE song SET isUnavailable = 1 WHERE isLocal = 1 AND id IN (:ids)")
+    suspend fun markMissingLocalSongs(ids: List<String>)
+
+    @Query("DELETE FROM song_artist_map WHERE songId IN (:ids)")
+    suspend fun clearScannedSongArtists(ids: List<String>)
+
+    @Query("DELETE FROM song_album_map WHERE songId IN (:ids)")
+    suspend fun clearScannedSongAlbums(ids: List<String>)
+
+    @Query("DELETE FROM album_artist_map WHERE albumId IN (:ids)")
+    suspend fun clearScannedAlbumArtists(ids: List<String>)
+
+    @Query(
+        """
+        SELECT s.id, s.albumId, s.albumName, s.title, s.year, s.thumbnailUrl, s.duration, s.discNumber,
+               s.trackNumber, s.albumArtist, m.`index` AS previousPosition, s.isUnavailable,
+               (SELECT a.artistId FROM song_artist_map a WHERE a.songId = s.id ORDER BY a.position LIMIT 1) AS artistId
+        FROM song s LEFT JOIN song_album_map m ON m.songId = s.id AND m.albumId = s.albumId
+        WHERE s.isLocal = 1 AND s.albumId IS NOT NULL AND s.albumId IN (:albumIds)
+        """,
+    )
+    suspend fun localAlbumTracks(albumIds: List<String>): List<LocalAlbumTrack>
+
+    @Query("SELECT * FROM lyrics WHERE id IN (:ids)")
+    suspend fun localScanLyrics(ids: List<String>): List<LyricsEntity>
+
+    @Upsert
+    suspend fun upsertLocalScanLyrics(lyrics: List<LyricsEntity>)
 
     @Transaction
     @Query("SELECT * FROM song_artist_map WHERE songId = :songId")

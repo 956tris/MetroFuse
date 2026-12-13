@@ -28,6 +28,7 @@ actual fun getDatabaseBuilder(context: Any?): RoomDatabase.Builder<MusicDatabase
         ).setDriver(AndroidSQLiteDriver())
         .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
         .setQueryCoroutineContext(Dispatchers.IO)
+        .addCallback(OfflineIndexCallback)
         .addCallback(
             object : RoomDatabase.Callback() {
                 override suspend fun onOpen(connection: SQLiteConnection) {
@@ -66,6 +67,7 @@ actual fun getDatabaseBuilder(context: Any?): RoomDatabase.Builder<MusicDatabase
             MIGRATION_62_63,
             MIGRATION_63_64,
             MIGRATION_64_65,
+            MIGRATION_65_66,
         )
 }
 

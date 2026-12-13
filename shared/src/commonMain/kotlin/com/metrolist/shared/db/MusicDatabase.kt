@@ -18,7 +18,10 @@ import com.metrolist.shared.db.entities.AlbumArtistMap
 import com.metrolist.shared.db.entities.AlbumEntity
 import com.metrolist.shared.db.entities.ArtistEntity
 import com.metrolist.shared.db.entities.CachedAudioEntity
+import com.metrolist.shared.db.entities.DownloadQueueEntity
 import com.metrolist.shared.db.entities.Event
+import com.metrolist.shared.db.entities.OfflineKey
+import com.metrolist.shared.db.entities.OfflineText
 import com.metrolist.shared.db.entities.FormatEntity
 import com.metrolist.shared.db.entities.HistoryImportPolicy
 import com.metrolist.shared.db.entities.HistoryProvenance
@@ -43,7 +46,7 @@ import com.metrolist.shared.db.entities.SortedSongArtistMap
 import com.metrolist.shared.db.entities.SpeedDialItem
 import com.metrolist.shared.scrobble.PendingScrobble
 
-const val DATABASE_VERSION = 65
+const val DATABASE_VERSION = 66
 
 internal val MIGRATION_64_65_SQL =
     listOf(
@@ -252,6 +255,9 @@ internal val MIGRATION_53_54_SQL =
         SpeedDialItem::class,
         PodcastEntity::class,
         CachedAudioEntity::class,
+        DownloadQueueEntity::class,
+        OfflineKey::class,
+        OfflineText::class,
         PendingScrobble::class,
     ],
     views = [

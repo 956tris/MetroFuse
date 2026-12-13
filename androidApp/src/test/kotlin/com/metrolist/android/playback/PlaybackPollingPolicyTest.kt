@@ -132,6 +132,16 @@ class PlaybackPollingPolicyTest {
         assertEquals(1_000L, playbackPollIntervalMs(false, 45_000, 60_000, 2f, true, 10_000))
     }
 
+    @Test
+    fun discordRefreshOnlyRunsForAuthorizedOnlinePlayback() {
+        assertTrue(shouldRefreshDiscordPresence(true, true, true, true, true))
+        assertFalse(shouldRefreshDiscordPresence(false, true, true, true, true))
+        assertFalse(shouldRefreshDiscordPresence(true, false, true, true, true))
+        assertFalse(shouldRefreshDiscordPresence(true, true, false, true, true))
+        assertFalse(shouldRefreshDiscordPresence(true, true, true, false, true))
+        assertFalse(shouldRefreshDiscordPresence(true, true, true, true, false))
+    }
+
     private fun interval(
         position: Long,
         speed: Float = 1f,

@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.getString
 
 internal fun Song.isAvailableOffline(availableSongIds: Set<String>?): Boolean =
-    song.isLocal || if (availableSongIds != null) id in availableSongIds else song.isDownloaded || song.isCached
+    !song.isUnavailable && (song.isLocal || if (availableSongIds != null) id in availableSongIds else song.isDownloaded || song.isCached)
 
 suspend fun MusicDatabase.loadOfflineArtist(
     artistId: String,
@@ -72,18 +72,6 @@ suspend fun MusicDatabase.loadOfflinePlaylist(
     )
 }
 
-private suspend fun MusicDatabase.loadOfflinePlaylistHeader(
-    playlistId: String,
-    availableSongIds: Set<String>?,
-): PlaylistItem? =
-    withContext(Dispatchers.Default) {
-        val dao = dao()
-        val playlist =
-            dao.findPlaylistEntity(playlistId) ?: dao.findPlaylistEntity(playlistId.removePrefix("VL")) ?: return@withContext null
-        if (dao.playlistSongs(playlist.id).first().none { it.song.isAvailableOffline(availableSongIds) }) return@withContext null
-        playlist.toOfflinePlaylistHeader(playlistId)
-    }
-
 private fun PlaylistEntity.toOfflinePlaylistHeader(playlistId: String): PlaylistItem =
     PlaylistItem(
         playlistId,
@@ -100,28 +88,36 @@ suspend fun MusicDatabase.searchOfflineMedia(
     if (query.isBlank()) return emptyList()
     return withContext(Dispatchers.Default) {
         val dao = dao()
-        val songs = dao.storedSearchSongs(query).first().filter { it.isAvailableOffline(availableSongIds) }
-        val albums =
-            songs
-                .mapNotNull { it.song.albumId }
-                .distinct()
-                .mapNotNull { loadOfflineAlbumHeader(it, availableSongIds) }
-                .filter {
-                    it.title.contains(query, ignoreCase = true) ||
-                        it.artists.any { artist -> artist.name.contains(query, ignoreCase = true) }
-                }
+        // Strip FTS operators before adding prefix matching. Bind the whole expression.
+        val phrase = query.split(Regex("[^\\p{L}\\p{M}\\p{N}]+"))
+            .filter(String::isNotEmpty).take(32).joinToString(" ") { "${it.lowercase()}*" }
+        if (phrase.isEmpty()) return@withContext emptyList()
+        val matches = dao.offlineMatches(phrase).groupBy({ it.kind }, { it.sourceId })
+        val artistIds = matches["artist"].orEmpty().toSet()
+        val albumIds = matches["album"].orEmpty().toSet()
+        val songIds = buildSet {
+            addAll(matches["song"].orEmpty())
+            addAll(matches["lyrics"].orEmpty())
+            artistIds.chunked(900).forEach { addAll(dao.artistTrackIds(it)) }
+            albumIds.chunked(450).forEach { addAll(dao.albumTrackIds(it)) }
+        }
+        val songs = dao.getSongsByIds(songIds.toList()).filter { it.isAvailableOffline(availableSongIds) }
+        val groups = songs.filter { it.song.albumId != null }.groupBy { it.song.albumId!! }
+        val stored = groups.keys.chunked(900).flatMap { dao.offlineAlbums(it) }.associateBy { it.id }
+        val albums = groups.mapNotNull { (id, tracks) ->
+            offlineAlbumHeader(id, stored[id], tracks)?.takeIf { album ->
+                id in albumIds || album.title.contains(query, ignoreCase = true) || album.artists.any { it.id in artistIds }
+            }
+        }
         val artists =
-            songs
-                .flatMap { it.orderedArtists }
-                .distinctBy { it.id }
-                .filter { it.name.contains(query, ignoreCase = true) }
+            songs.flatMap { it.orderedArtists }.distinctBy { it.id }.filter { it.id in artistIds }
                 .map { ArtistItem(it.id, it.name, it.thumbnailUrl, channelId = it.channelId, isSubscribed = it.bookmarkedAt != null) }
-        val playlists =
-            dao
-                .allPlaylists()
-                .first()
-                .filter { it.name.contains(query, ignoreCase = true) }
-                .mapNotNull { loadOfflinePlaylistHeader(it.id, availableSongIds) }
+        val playlists = matches["playlist"].orEmpty().chunked(900).flatMap { ids ->
+            val playable = dao.offlinePlaylistCandidates(ids).filter {
+                it.isLocal || (availableSongIds?.contains(it.songId) ?: it.hasAudio)
+            }.map { it.playlistId }.distinct()
+            dao.offlinePlaylists(playable).map { it.toOfflinePlaylistHeader(it.id) }
+        }
         songs.map { it.toSongItem() } + albums + artists + playlists
     }
 }

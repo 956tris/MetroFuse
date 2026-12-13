@@ -38,6 +38,7 @@ class HistoryLatestPlayIndexTest {
                 }
                 JdbcSQLiteDriver().open(path.toString()).use { connection ->
                     fun exec(sql: String) = connection.prepare(sql).use { it.step() }
+                    connection.removeSchema66ForLegacyFixture()
                     exec("DROP INDEX index_event_songId_timestamp_remoteOrder_id")
                     exec("ALTER TABLE event DROP COLUMN remoteAccountKey")
                     exec("ALTER TABLE lyrics DROP COLUMN userLyrics")

@@ -2,8 +2,10 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v*.*.*'
+      - '10.0'
       - '!v*-*'
   workflow_dispatch:
     inputs:
@@ -32,6 +34,9 @@ concurrency:
 
 jobs:
   prepare:
+    # An approved main build uploads signed artifacts only. Publishing requires
+    # a stable tag and never moves an existing tag to another commit.
+    if: github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-stable]')
     name: Prepare stable release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -45,24 +50,50 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Validate tag, version, and release notes
         id: release
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          MAIN_BUILD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          TAG_PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
-            echo "Stable release tags must use vMAJOR.MINOR.PATCH" >&2
+          version="$(sed -n 's/^appVersion=//p' gradle.properties | tr -d '\r')"
+          if [[ "$MAIN_BUILD" == true ]]; then
+            RELEASE_TAG="v$version"
+          fi
+          # The historical v10.0.0 tag refers to older source.
+          normalized_tag="$RELEASE_TAG"
+          if [[ "$normalized_tag" == 10.0 ]]; then
+            normalized_tag=v10.0.0
+          fi
+          [[ "$normalized_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "Stable release tags must use vMAJOR.MINOR.PATCH or the 10.0 exception" >&2
             exit 1
           }
           tag_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
-          commit="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
-          test "$commit" = "$(git rev-parse HEAD)"
-          git merge-base --is-ancestor "$commit" origin/main
-          version="$(sed -n 's/^appVersion=//p' gradle.properties | tr -d '\r')"
+          main_commit="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')"
+          if [[ "$MAIN_BUILD" == true ]]; then
+            commit="$(git rev-parse --verify "$GITHUB_SHA^{commit}")"
+          else
+            tag_ref="refs/tags/$RELEASE_TAG"
+            commit="$(git rev-parse --verify "$tag_ref^{commit}")"
+            if [[ "$TAG_PUSH" == true ]]; then
+              if [[ "$tag_ref" != "$GITHUB_REF" || "$commit" != "$(git rev-parse --verify "$GITHUB_SHA^{commit}")" ]]; then
+                echo "The release tag no longer resolves to the triggering commit" >&2
+                exit 1
+              fi
+              if [[ "$RELEASE_TAG" == 10.0 && "$commit" != "$main_commit" ]]; then
+                echo "Tag 10.0 must point to the current origin/main commit" >&2
+                exit 1
+              fi
+            fi
+          fi
+          test "$commit" = "$(git rev-parse --verify 'HEAD^{commit}')"
+          git merge-base --is-ancestor "$commit" "$main_commit"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo "appVersion must use MAJOR.MINOR.PATCH" >&2
             exit 1
@@ -90,7 +121,11 @@ jobs:
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
-          echo "title=MetroFuse $version — Stable" >> "$GITHUB_OUTPUT"
+          if [[ "$RELEASE_TAG" == 10.0 ]]; then
+            echo "title=MetroFuse 10.0" >> "$GITHUB_OUTPUT"
+          else
+            echo "title=MetroFuse $version — Stable" >> "$GITHUB_OUTPUT"
+          fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "notes_file=$notes_file" >> "$GITHUB_OUTPUT"
 
@@ -255,7 +290,7 @@ jobs:
           python scripts/desktop_smoke.py dist/MetroFuse-Desktop-Windows.zip --output build/stable-windows-smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload desktop Sentry source context
-        if: vars.SENTRY_DSN != '' && vars.SENTRY_ORG != '' && vars.SENTRY_PROJECT != ''
+        if: (github.event_name != 'push' || github.ref_type == 'tag') && vars.SENTRY_DSN != '' && vars.SENTRY_ORG != '' && vars.SENTRY_PROJECT != ''
         uses: ./.github/actions/upload-desktop-sentry
         with:
           sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
@@ -286,7 +321,7 @@ jobs:
         run: ./gradlew :shared:desktopTest --no-daemon --no-configuration-cache --no-parallel --max-workers=1
 
   finalize-sentry:
-    if: vars.SENTRY_DSN != '' && vars.SENTRY_ORG != '' && vars.SENTRY_PROJECT != ''
+    if: (github.event_name != 'push' || github.ref_type == 'tag') && vars.SENTRY_DSN != '' && vars.SENTRY_ORG != '' && vars.SENTRY_PROJECT != ''
     name: Finalize Sentry releases
     needs: [prepare, android, windows]
     permissions:
@@ -299,6 +334,7 @@ jobs:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
   publish:
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     name: Publish MetroFuse stable release
     needs: [prepare, shared-tests, android, windows]
     runs-on: ubuntu-24.04
@@ -310,6 +346,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_TITLE: ${{ needs.prepare.outputs.title }}
+      RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
       RELEASE_NOTES_FILE: ${{ needs.prepare.outputs.notes_file }}
       PUBLISH_RELEASE: ${{ github.event_name == 'push' || inputs.publish }}
     steps:
@@ -329,7 +366,25 @@ jobs:
           test -s release-assets/MetroFuse-Android-Release.apk
           test -s release-assets/MetroFuse-Desktop-Windows.zip
           (cd release-assets && sha256sum MetroFuse-Android-Release.apk MetroFuse-Desktop-Windows.zip > SHA256SUMS.txt)
+          test "$RELEASE_COMMIT" = "$(git rev-parse --verify 'HEAD^{commit}')"
+          tag_ref="refs/tags/$RELEASE_TAG"
+          remote_commit="$(
+            git ls-remote --exit-code --tags origin "$tag_ref" "$tag_ref^{}" |
+              awk -v ref="$tag_ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled != "" ? peeled : tag) }'
+          )"
+          if [[ "$remote_commit" != "$RELEASE_COMMIT" ]]; then
+            echo "The remote tag no longer matches the commit that produced the artifacts" >&2
+            exit 1
+          fi
+          upload_options=(--clobber)
+          if [[ "$RELEASE_TAG" == 10.0 ]]; then
+            upload_options=()
+          fi
           if gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/release-is-draft"; then
+            if [[ "$RELEASE_TAG" == 10.0 ]]; then
+              echo "A release already exists for 10.0. Its notes and assets were preserved." >&2
+              exit 1
+            fi
             test "$(cat "$RUNNER_TEMP/release-is-draft")" = true || {
               echo "This stable release is already published" >&2
               exit 1
@@ -338,7 +393,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TITLE" --notes-file "$RELEASE_NOTES_FILE" --draft --prerelease=false --latest=false
           fi
-          gh release upload "$RELEASE_TAG" release-assets/MetroFuse-Android-Release.apk release-assets/MetroFuse-Desktop-Windows.zip release-assets/SHA256SUMS.txt --clobber
+          gh release upload "$RELEASE_TAG" release-assets/MetroFuse-Android-Release.apk release-assets/MetroFuse-Desktop-Windows.zip release-assets/SHA256SUMS.txt "${upload_options[@]}"
           if [[ "$PUBLISH_RELEASE" == "true" ]]; then
             gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
           fi

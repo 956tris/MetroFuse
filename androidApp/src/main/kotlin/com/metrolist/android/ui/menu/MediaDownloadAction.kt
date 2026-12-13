@@ -26,6 +26,9 @@ import com.metrolist.shared.db.entities.KIND_DOWNLOAD
 import com.metrolist.shared.db.loadAndCachePlaylist
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.cancel
+import com.metrolist.shared.generated.resources.download_keep_collection
+import com.metrolist.shared.generated.resources.download_keep_latest_episodes
+import com.metrolist.shared.generated.resources.download_stop_tracking
 import com.metrolist.shared.generated.resources.home_load_item_failed
 import com.metrolist.shared.generated.resources.queued_downloads
 import com.metrolist.shared.generated.resources.remove
@@ -34,11 +37,16 @@ import com.metrolist.shared.generated.resources.stored_remove_selected_message
 import com.metrolist.shared.generated.resources.stored_remove_selected_title
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.PlaylistItem
+import com.metrolist.shared.model.PodcastItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.state.GlobalYouTubeRepository
+import com.metrolist.shared.storage.DownloadedPlaylists
+import com.metrolist.shared.storage.trackedDownloadCollectionId
 import com.metrolist.shared.ui.components.AlertDialog
+import com.metrolist.shared.ui.components.PlayerMenuAction
 import com.metrolist.shared.ui.components.PopupContent
+import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.menu.loadMediaItemSongs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
@@ -57,6 +65,7 @@ internal class MediaDownloadAction(
     val isDownloaded: Boolean,
     val invoke: () -> Unit,
     val isConfirming: () -> Boolean,
+    val trackingAction: PlayerMenuAction?,
     val confirmationDialog: @Composable (onConfirmed: () -> Unit) -> Unit,
 )
 
@@ -107,8 +116,46 @@ internal fun rememberMediaDownloadAction(
     var awaitingPermission by remember(item.id) { mutableStateOf(false) }
     var pendingRemovalIds by remember(item.id) { mutableStateOf<Set<String>?>(null) }
 
+    val trackedKey = trackedDownloadCollectionId(item)
+    val trackingAction = trackedKey?.let { key ->
+        val tracking = DownloadedPlaylists.contains(key)
+        val label =
+            when {
+                tracking -> Res.string.download_stop_tracking
+                item is PodcastItem -> Res.string.download_keep_latest_episodes
+                else -> Res.string.download_keep_collection
+            }
+        PlayerMenuAction(
+            if (tracking) MetrolistIcons.Default.Close else MetrolistIcons.Outlined.OfflinePin,
+            stringResource(label),
+        ) {
+            if (tracking) {
+                downloadManager.stopTrackingPlaylist(key)
+                onDismiss()
+            } else {
+                awaitingPermission = true
+                requireDownloadNotifications {
+                    awaitingPermission = false
+                    downloadManager.trackPlaylist(key)
+                    scope.launch {
+                        try {
+                            val songs = DownloadedPlaylists.songs(key, database)
+                            val count = downloadManager.downloadMissing(songs, key)
+                            Toast.makeText(context, getPluralString(Res.plurals.queued_downloads, count, count), Toast.LENGTH_SHORT).show()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            Toast.makeText(context, getString(Res.string.home_load_item_failed, item.title), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    onDismiss()
+                }
+            }
+        }
+    }
+
     fun remove(ids: Set<String>) {
-        if (item is PlaylistItem) downloadManager.stopTrackingPlaylist(item.id)
+        trackedKey?.let(downloadManager::stopTrackingPlaylist)
         scope.launch {
             val removed =
                 removeMediaDownloads(ids) { id ->
@@ -166,7 +213,7 @@ internal fun rememberMediaDownloadAction(
                 awaitingPermission = true
                 var requestingPermission = true
                 requireDownloadNotifications {
-                    if (item is PlaylistItem) downloadManager.trackPlaylist(item.id)
+                    if (item is PlaylistItem && trackedKey != null) downloadManager.trackPlaylist(trackedKey)
                     if (onDownload != null) {
                         onDownload()
                     } else {
@@ -200,6 +247,7 @@ internal fun rememberMediaDownloadAction(
             }
         },
         isConfirming = { preparingRemoval || awaitingPermission || pendingRemovalIds != null },
+        trackingAction = trackingAction,
         confirmationDialog = { onConfirmed ->
             PopupContent(pendingRemovalIds) { ids ->
                 AlertDialog(

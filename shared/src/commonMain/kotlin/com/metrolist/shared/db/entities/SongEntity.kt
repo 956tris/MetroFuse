@@ -67,4 +67,11 @@ data class SongEntity(
     val explicitness: Boolean? = null,
     @ColumnInfo(defaultValue = "0")
     val isUnavailable: Boolean = false,
+    val albumArtist: String? = null,
+    val discNumber: Int? = null,
+    val trackNumber: Int? = null,
+    val genre: String? = null,
+    val replayGainTrackDb: Double? = null,
+    val replayGainAlbumDb: Double? = null,
+    val iTunNorm: String? = null,
 )

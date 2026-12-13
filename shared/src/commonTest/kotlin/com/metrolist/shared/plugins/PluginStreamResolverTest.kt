@@ -26,6 +26,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -83,6 +84,79 @@ class PluginStreamResolverTest {
             }
         }
 
+    @Test fun offlineModeBlocksBothProviderCatalogAndLegacyRequestsBeforeColdActivation() =
+        runTest {
+            var networkCalls = 0
+            val client = HttpClient(MockEngine { networkCalls++; error("Expected only local requests") })
+            PluginServicesStore.current =
+                object : EmptyServices() {
+                    override suspend fun awaitReady() = error("Offline requests must not wait for plugin activation")
+                }
+            Settings.shared.musicFrontendOwner = "plugin:fixture"
+            Settings.shared.offlineMode = true
+            try {
+                PlaybackNetworkStateStore.publish(PlaybackNetworkState("connected-while-offline"))
+                assertEquals("", effectiveMusicFrontendOwner())
+                assertEquals(false, PlaybackNetworkStateStore.state.first().connected)
+                val resolver = PluginStreamResolver(LocalAudioSource { id, _ -> upstreamResource.takeIf { id == "downloaded" } })
+                assertEquals(upstreamResource, resolver.resolve("downloaded"))
+                assertFailsWith<NoPlayableSourceException> { resolver.resolve("remote") }
+                assertFailsWith<NoPlayableSourceException> { resolver.resolve("remote", ContentHints(wantVideo = true)) }
+                for (usePlugins in listOf(false, true)) {
+                    val repository = YouTubeRepository(InnerTube(client), usePluginCatalog = { usePlugins })
+                    assertTrue(repository.search("Fixture").isEmpty())
+                    assertTrue(repository.startRadioQueue("remote").songs.isEmpty())
+                    assertTrue(repository.getHomePageData().sections.isEmpty())
+                    assertTrue(repository.getArtist("metrofuse:fixture:artist").sections.isEmpty())
+                }
+                assertEquals(0, networkCalls)
+                assertEquals("plugin:fixture", Settings.shared.musicFrontendOwner)
+            } finally {
+                Settings.shared.offlineMode = false
+                client.close()
+            }
+            assertEquals("fixture", effectiveMusicFrontendOwner())
+            assertEquals(PlaybackNetworkState("connected-while-offline"), PlaybackNetworkStateStore.state.first())
+        }
+
+    @Test fun videoWaitsForTheConfiguredFrontendToActivate() =
+        runTest {
+            PluginServicesStore.frontends.value = emptyList()
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            PluginServicesStore.current =
+                object : EmptyServices() {
+                    override val supportsVideo: Boolean get() = effectiveMusicFrontendOwner() == "fixture"
+
+                    override suspend fun awaitReady() {
+                        entered.complete(Unit)
+                        release.await()
+                    }
+
+                    override suspend fun resolve(
+                        id: String,
+                        song: SongItem?,
+                        quality: AudioQuality,
+                        refresh: Boolean,
+                        excludedProviders: Set<String>,
+                    ) = pluginResource
+
+                    override suspend fun video(
+                        id: String,
+                        song: SongItem?,
+                        audio: PlaybackResource,
+                        maxHeight: Int?,
+                        allowSabr: Boolean,
+                        allowHls: Boolean,
+                    ) = audio.copy(videoUrl = "https://example.org/video.m3u8")
+                }
+            val result = async { PluginStreamResolver().resolve("remote", ContentHints(wantVideo = true)) }
+            entered.await()
+            PluginServicesStore.frontends.value = listOf(MusicFrontend("fixture", "Fixture"))
+            release.complete(Unit)
+            assertEquals("https://example.org/video.m3u8", result.await().videoUrl)
+        }
+
     @Test fun switchingToOfflineRejectsAnInFlightOnlineResolution() =
         runTest {
             val entered = CompletableDeferred<Unit>()
@@ -107,6 +181,50 @@ class PluginStreamResolverTest {
             assertFailsWith<NoPlayableSourceException> { resolver.resolve("song") }
             PluginServicesStore.current = services { null }
             assertFailsWith<NoPlayableSourceException> { resolver.resolve("song") }
+        }
+
+    @Test fun autoAdaptsOnlyNewStreamsAndPreservesCachedQualityAndDownloadPreference() =
+        runTest {
+            val requests = mutableListOf<AudioQuality>()
+            PluginServicesStore.current = object : EmptyServices() {
+                override suspend fun resolve(
+                    id: String,
+                    song: SongItem?,
+                    quality: AudioQuality,
+                    refresh: Boolean,
+                    excludedProviders: Set<String>,
+                ): PlaybackResource {
+                    requests += quality
+                    return pluginResource
+                }
+            }
+            val saved = upstreamResource.copy(mimeType = "audio/flac", sampleRate = 96000)
+            val resolver = PluginStreamResolver(LocalAudioSource { id, _ -> saved.takeIf { id == "saved" } })
+            PlaybackNetworkStateStore.publish(PlaybackNetworkState("wifi"))
+            resolver.resolve("new")
+            PlaybackNetworkStateStore.noteNetworkFailure()
+            resolver.refresh("new")
+            PlaybackNetworkStateStore.publish(PlaybackNetworkState("other"))
+            resolver.resolve("new")
+            assertEquals(listOf(AudioQuality.AUTO, AudioQuality.LOW, AudioQuality.AUTO), requests)
+            for (network in listOf(
+                PlaybackNetworkState("mobile", isCellular = true),
+                PlaybackNetworkState("hotspot", isMetered = true),
+                PlaybackNetworkState("weak", lowBandwidth = true),
+            )) {
+                requests.clear()
+                PlaybackNetworkStateStore.publish(network)
+                assertEquals(saved, resolver.resolve("saved"))
+                resolver.resolve("new")
+                resolver.resolve("new", audioQuality = AudioQuality.HIGH)
+                resolver.resolveRemote("new", ContentHints(), AudioQuality.AUTO)
+                assertEquals(listOf(AudioQuality.LOW, AudioQuality.HIGH, AudioQuality.AUTO), requests)
+            }
+            requests.clear()
+            Settings.shared.offlineMode = true
+            assertEquals(saved, resolver.resolve("saved"))
+            assertFailsWith<NoPlayableSourceException> { resolver.resolve("missing") }
+            assertTrue(requests.isEmpty())
         }
 
     @Test fun cachePrecedesProvidersAndRemoteResolutionKeepsHeaders() =

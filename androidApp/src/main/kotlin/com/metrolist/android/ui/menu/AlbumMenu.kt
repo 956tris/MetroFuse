@@ -100,7 +100,7 @@ fun AlbumMenu(
         )
     val pluginActions = pluginMenuActions("album.actions", onDismiss, UiTarget(album.id, album.title, "album"))
     MediaMenuBottomSheet(model = model, onDismissRequest = onDismiss, canDismiss = { !loadingPlaylistSongs && !download.isConfirming() }) {
-        MediaMenuSheetContent(model.copy(actionGroups = model.actionGroups + listOf(pluginActions)))
+        MediaMenuSheetContent(model.copy(actionGroups = model.actionGroups + listOf(listOfNotNull(download.trackingAction), pluginActions)))
     }
     download.confirmationDialog(onDismiss)
 }

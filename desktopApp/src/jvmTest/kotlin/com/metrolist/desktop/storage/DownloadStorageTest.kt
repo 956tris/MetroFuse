@@ -10,6 +10,7 @@ import com.metrolist.shared.db.upsertHistorySong
 import com.metrolist.shared.model.LyricsProvider
 import com.metrolist.shared.model.LyricsWithProvider
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.storage.prefetchDownloadLyrics
 import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.repository.LyricsRepository
 import com.metrolist.shared.settings.Settings
@@ -330,6 +331,12 @@ class DownloadStorageTest {
 
     @Test
     fun songIdsAllowOnlySafeFileNameCharacters() {
+        val first = "metrofuse:catalog:folder/a"
+        val other = "metrofuse:catalog:folder_a"
+        assertTrue(DownloadManager.isValidSongId(first))
+        assertTrue(DownloadManager.fileKey(first).matches(Regex("[a-f0-9]{64}")))
+        assertFalse(DownloadManager.fileKey(first) == DownloadManager.fileKey(other))
+        assertFalse(DownloadManager.isValidSongId("metrofuse::"))
         assertTrue(DownloadManager.isValidSongId("dQw4w9WgXcQ"))
         assertTrue(DownloadManager.isValidSongId("LM_track-1"))
         assertFalse(DownloadManager.isValidSongId("../outside"))

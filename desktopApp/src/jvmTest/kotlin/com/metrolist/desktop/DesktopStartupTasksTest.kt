@@ -1,5 +1,6 @@
 package com.metrolist.desktop
 
+import com.metrolist.desktop.state.app.shouldCheckForDesktopUpdateAtStartup
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -12,6 +13,18 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class DesktopStartupTasksTest {
+    @Test
+    fun backgroundUpdateHonorsOfflineModeAndAnEarlierManualCheck() {
+        val now = TimeUnit.HOURS.toMillis(1)
+        fun shouldCheck(offline: Boolean = false, enabled: Boolean = true, manual: Boolean = false, lastAttempt: Long = 0) =
+            shouldCheckForDesktopUpdateAtStartup(offline, enabled, manual, lastAttempt, now)
+
+        assertTrue(shouldCheck())
+        assertFalse(shouldCheck(offline = true))
+        assertFalse(shouldCheck(enabled = false))
+        assertFalse(shouldCheck(manual = true))
+        assertFalse(shouldCheck(lastAttempt = now - 1))
+    }
     @Test
     fun visitorSaveReturnsToCallerAfterSignInWhileFetchWasSuspended() =
         runTest {

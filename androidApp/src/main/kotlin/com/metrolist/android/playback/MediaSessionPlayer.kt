@@ -206,6 +206,7 @@ internal fun mediaSessionTimeline(
 
 internal class MediaSessionTimelineCache(
     private val artworkUri: (String?) -> Uri? = { it?.let(::canonicalArtworkUrl)?.toUri() },
+    private val networkConnected: () -> Boolean = { true },
 ) {
     private data class Key(
         val entries: List<MusicQueueEntry>,
@@ -243,7 +244,7 @@ internal class MediaSessionTimelineCache(
             this.fallbackSong = currentSong
         }
         val nextKey =
-            Key(resolvedEntries, currentIndex, currentDurationMs, isSeekable, artistAliases, PlaybackNetworkStateStore.current.connected)
+            Key(resolvedEntries, currentIndex, currentDurationMs, isSeekable, artistAliases, networkConnected())
         if (nextKey != key) {
             timeline = mediaSessionTimeline(resolvedEntries, currentIndex, currentDurationMs, isSeekable, artworkUri)
             key = nextKey
@@ -355,7 +356,7 @@ class MediaSessionPlayer(
     private val listeners = CopyOnWriteArraySet<Player.Listener>()
     private var publishedPlaybackState: Triple<Boolean, Int, Boolean>? = null
     private val remoteVolumeTracker = RemoteVolumeTracker(remotePlaybackState?.value?.volume)
-    private val timelineCache = MediaSessionTimelineCache(artworkUri)
+    private val timelineCache = MediaSessionTimelineCache(artworkUri) { PlaybackNetworkStateStore.current.connected }
     private var publishedTimeline: Timeline? = null
     private val currentItemCache = MediaSessionItemCache(artworkUri)
     private val metadataItemCache = MediaSessionItemCache(currentArtworkUri)

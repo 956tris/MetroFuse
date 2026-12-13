@@ -850,7 +850,6 @@ compose.desktop {
 
 val cdsCache =
     when (platform) {
-        "win" -> "\$LOCALAPPDATA/Metrolist/cache"
         "mac" -> "\$HOME/Library/Caches/com.metrolist.desktop"
         else -> "\$METROLIST_CDS_CACHE"
     }
@@ -868,13 +867,25 @@ afterEvaluate {
             runtimeImage.set(tasks.named<AbstractJLinkTask>("createReleaseRuntimeImage").flatMap { it.destinationDir })
         }
         if (name.startsWith("createReleaseDistributable") || name.startsWith("packageRelease")) {
-            launcherJvmArgs.addAll(
-                "-Dmetrolist.cds.cache=$cdsCache",
-                "-Xshare:auto",
-                "-XX:+VerifySharedSpaces",
-                "-XX:+AutoCreateSharedArchive",
-                "-XX:SharedArchiveFile=$cdsCache/appcds-$sentryBundleId.jsa",
-            )
+            if (platform == "win") {
+                // Keep parallel GC adaptive while reducing background work during startup.
+                launcherJvmArgs.addAll(
+                    "-Xshare:auto",
+                    "-XX:CICompilerCount=2",
+                    "-XX:ConcGCThreads=1",
+                    "-XX:G1ConcRefinementThreads=1",
+                    "-XX:HeapSizePerGCThread=64m",
+                    "-Dkotlinx.coroutines.scheduler.core.pool.size=2",
+                )
+            } else {
+                launcherJvmArgs.addAll(
+                    "-Dmetrolist.cds.cache=$cdsCache",
+                    "-Xshare:auto",
+                    "-XX:+VerifySharedSpaces",
+                    "-XX:+AutoCreateSharedArchive",
+                    "-XX:SharedArchiveFile=$cdsCache/appcds-$sentryBundleId.jsa",
+                )
+            }
         }
     }
 }

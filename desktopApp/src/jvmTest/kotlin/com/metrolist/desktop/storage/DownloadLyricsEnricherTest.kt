@@ -65,6 +65,20 @@ class DownloadLyricsEnricherTest {
         }
 
     @Test
+    fun noRetryTimersWhileOfflineAndPersistentMissesStopAfterFourAttempts() =
+        runTest {
+            var attempts = 0
+            val online = CompletableDeferred<Unit>()
+            val worker = DownloadLyricsEnricher(backgroundScope, { emptySet() }, { attempts++ }, { true }, { online.await() })
+            worker.enqueue(song("no-lyrics"))
+            advanceTimeBy(86_400_000)
+            assertEquals(0, attempts)
+            online.complete(Unit)
+            advanceTimeBy(86_400_000)
+            assertEquals(4, attempts)
+        }
+
+    @Test
     fun failedFetchesBackOffAndDeletionCancelsRetries() =
         runTest {
             var attempts = 0

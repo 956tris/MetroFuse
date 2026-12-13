@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import org.bytedeco.javacv.FFmpegFrameGrabber
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import javax.sound.sampled.AudioFileFormat
 import javax.sound.sampled.AudioFormat
@@ -18,12 +19,46 @@ import javax.sound.sampled.AudioSystem
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AudioDownloadTranscoderTest {
+    @Test
+    fun nativeAudioKeepsOriginalBytesAndUsesProbedFormat() =
+        runBlocking {
+            val directory = Files.createTempDirectory("metrolist-audio-native-").toFile()
+            val source = directory.resolve("provider-upload.tmp")
+            try {
+                writeTestWave(source)
+                val original = source.readBytes()
+                val format = AudioDownloadTranscoder.nativeFormat(source)
+                assertEquals(DesktopDownloadFormat("wav", "audio/wav", "pcm_s16le"), format)
+                assertNull(AudioDownloadTranscoder.nativeFormat(source, mp4Only = true))
+                val destination = directory.resolve("saved.${requireNotNull(format).extension}")
+                assertTrue(DownloadManager.promoteTempFile(source, destination, minimumBytes = 1024))
+                assertContentEquals(original, destination.readBytes())
+                assertFalse(source.exists())
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun refusesNonAudioFileWithAudioFilename() =
+        runBlocking<Unit> {
+            val file = Files.createTempFile("metrolist-invalid-audio-", ".m4a").toFile()
+            try {
+                file.writeText("<html>Access denied</html>".repeat(100))
+                assertFailsWith<IOException> { AudioDownloadTranscoder.nativeFormat(file) }
+            } finally {
+                file.delete()
+            }
+        }
+
     @Test
     fun convertsAudioToTaggedM4a() {
         val directory = Files.createTempDirectory("metrolist-audio-transcode-").toFile()

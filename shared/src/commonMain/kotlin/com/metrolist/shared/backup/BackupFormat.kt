@@ -95,12 +95,17 @@ fun requireSupportedBackupDatabaseVersion(
 // Holds per-query scratch rows only, so its presence says nothing about the backup's version.
 private val TRANSIENT_TABLES = setOf("history_stat_exclusion")
 
+internal val offlineSearchTables = setOf(
+    "offline_key", "offline_fts", "offline_fts_content", "offline_fts_segments",
+    "offline_fts_segdir", "offline_fts_docsize", "offline_fts_stat",
+)
+
 fun requireSupportedBackupDatabaseTables(
     version: Int,
     allTables: Set<String>,
 ) {
     requireSupportedBackupDatabaseVersion(version, DATABASE_VERSION)
-    val tables = allTables - TRANSIENT_TABLES
+    val tables = allTables - TRANSIENT_TABLES - if (version >= 66) offlineSearchTables else emptySet()
     val required =
         when {
             version == 1 -> setOf("song", "artist", "playlist", "playlist_song")
@@ -123,7 +128,8 @@ fun requireSupportedBackupDatabaseTables(
                 ROOM_DATA_TABLES + "cached_audio" +
                     (if (version >= 50) setOf("import_track_match") else emptySet()) +
                     (if (version >= 51) setOf("history_snapshot", "history_provenance", "history_import_policy") else emptySet()) +
-                    (if (version >= 58) setOf("pending_scrobble") else emptySet())
+                    (if (version >= 58) setOf("pending_scrobble") else emptySet()) +
+                    (if (version >= 66) setOf("download_queue") else emptySet())
             }
         }
     val speedDialTables = tables.intersect(setOf("speed_dial", "speed_dial_item"))

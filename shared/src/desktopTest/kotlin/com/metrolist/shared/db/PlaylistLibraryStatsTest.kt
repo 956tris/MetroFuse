@@ -253,7 +253,14 @@ class PlaylistLibraryStatsTest {
     fun largeLibrariesKeepPlaylistStatisticsWithinSqliteParameterLimits() =
         runBlocking {
             val directory = Files.createTempDirectory("playlist-stats-bind-limit")
-            val database = getDesktopDatabaseBuilder(directory.resolve("music.db?limit_variable_number=999").toFile()).build()
+            // Query parameters belong to the JDBC URL. Windows paths cannot contain '?'.
+            val driver = JdbcSQLiteDriver()
+            val limited = object : androidx.sqlite.SQLiteDriver by driver {
+                override fun open(fileName: String) = driver.open("$fileName?limit_variable_number=999")
+            }
+            val database = androidx.room3.Room.databaseBuilder<MusicDatabase>(
+                name = directory.resolve("music.db").toAbsolutePath().toString(),
+            ).setDriver(limited).addCallback(OfflineIndexCallback).build()
             try {
                 val dao = database.dao()
                 val ids = (0..1000).map { "playlist-$it" }

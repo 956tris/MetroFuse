@@ -1,0 +1,21 @@
+<resources>
+    <string name="force_offline_mode">Offline mode</string>
+    <string name="download_quality_setting">Download quality</string>
+    <string name="download_parallelism">Simultaneous downloads</string>
+    <string name="download_storage_budget">Download storage limit</string>
+    <string name="download_wifi_only">Download on Wi-Fi only</string>
+    <string name="download_metered">Pause on metered networks</string>
+    <string name="download_battery">Pause on low battery</string>
+    <string name="download_resume_network">Resume when conditions improve</string>
+    <string name="download_free_space">Keep free on device</string>
+    <string name="download_keep_collection">Keep downloaded</string>
+    <string name="download_keep_latest_episodes">Keep latest episodes downloaded</string>
+    <string name="download_stop_tracking">Stop keeping downloaded</string>
+    <string name="download_episode_count">Latest episodes per show</string>
+    <string name="smart_mix_limit">Smart offline mix on Wi-Fi and power</string>
+    <string name="smart_mix_disabled">Off</string>
+    <string name="download_verify_repair">Verify and repair downloads</string>
+    <string name="download_verifying">Checking files…</string>
+    <string name="download_verify_error">Could not finish checking files</string>
+    <string name="download_verification_result">Checked %1$d files. Found %2$d missing or incomplete.</string>
+</resources>

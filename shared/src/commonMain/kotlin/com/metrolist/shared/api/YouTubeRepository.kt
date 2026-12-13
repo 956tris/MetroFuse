@@ -89,13 +89,16 @@ import com.metrolist.shared.model.parseDisplayCount
 import com.metrolist.shared.model.toSongItem
 import com.metrolist.shared.playlist.LibraryDeletionTracker
 import com.metrolist.shared.playlist.PlaylistChanges
+import com.metrolist.shared.plugins.HomeSelection
 import com.metrolist.shared.plugins.PluginServices
 import com.metrolist.shared.plugins.PluginServicesStore
 import com.metrolist.shared.plugins.effectiveMusicFrontendOwner
+import com.metrolist.shared.plugins.toHomeSelection
 import com.metrolist.shared.plugins.pluginLibraryAccountKey
 import com.metrolist.shared.plugins.pluginSearchMatches
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.state.SongLikeState
+import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.Logger
 import com.metrolist.shared.viewmodels.LIBRARY_REFRESH_TTL_MILLIS
 import com.metrolist.shared.youtube.logging.YtLogger
@@ -525,7 +528,8 @@ class YouTubeRepository(
         params: String? = null,
         browseId: String = "FEmusic_home",
         setLogin: Boolean = innerTube.useLoginForBrowse,
-    ): HomePageData = browseOperations.getHomePageData(params, browseId, setLogin)
+    ): HomePageData =
+        if (Settings.shared.offlineMode) HomePageData() else browseOperations.getHomePageData(params, browseId, setLogin)
 
     internal fun browseUsesLogin(browseId: String?): Boolean =
         innerTube.useLoginForBrowse || browseId?.startsWith("FEmusic_library") == true ||
@@ -536,21 +540,29 @@ class YouTubeRepository(
         params: String? = null,
         title: String? = null,
         loadAllPages: Boolean = true,
-    ): BrowsePageData = browseOperations.getBrowsePageData(browseId, params, title, loadAllPages)
+    ): BrowsePageData =
+        if (Settings.shared.offlineMode) BrowsePageData(title) else browseOperations.getBrowsePageData(browseId, params, title, loadAllPages)
 
     suspend fun getHomeSectionsContinuation(
         token: String,
         isPersonal: Boolean = false,
         loadAllPages: Boolean = true,
-    ): Pair<List<HomeSection>, String?> = browseOperations.getHomeSectionsContinuation(token, isPersonal, loadAllPages)
+    ): Pair<List<HomeSection>, String?> =
+        if (Settings.shared.offlineMode) {
+            emptyList<HomeSection>() to null
+        } else {
+            browseOperations.getHomeSectionsContinuation(token, isPersonal, loadAllPages)
+        }
 
     suspend fun getBrowseShelfContinuation(
         token: String,
         setLogin: Boolean = innerTube.useLoginForBrowse,
-    ): YouTubeDataPage<YTItem> = browseOperations.getBrowseShelfContinuation(token, setLogin)
+    ): YouTubeDataPage<YTItem> =
+        if (Settings.shared.offlineMode) YouTubeDataPage(emptyList()) else browseOperations.getBrowseShelfContinuation(token, setLogin)
 
-    suspend fun getLibrary(): YouTubeDataPage<YTItem> =
-        try {
+    suspend fun getLibrary(): YouTubeDataPage<YTItem> {
+        if (Settings.shared.offlineMode) return YouTubeDataPage(emptyList())
+        return try {
             val response =
                 innerTube
                     .browse(
@@ -565,11 +577,13 @@ class YouTubeRepository(
         } catch (_: Exception) {
             YouTubeDataPage(emptyList())
         }
+    }
 
     suspend fun getCompleteLibraryItemsResult(
         force: Boolean = true,
         onPage: suspend (LibraryItemsResult) -> Unit = {},
     ): LibraryItemsResult {
+        if (Settings.shared.offlineMode) return LibraryItemsResult(emptyList(), complete = false)
         if (usesProviderCatalog || effectiveMusicFrontendOwner().isNotEmpty()) return getPluginLibraryItems(onPage)
         val requestSession = innerTube.sessionSnapshot()
         if (!innerTube.hasSapCookieAuth(requestSession)) return LibraryItemsResult(emptyList(), complete = true)
@@ -654,6 +668,10 @@ class YouTubeRepository(
         onPage: suspend (LibraryItemsResult) -> Unit,
         likedSongsOnly: Boolean = false,
     ): LibraryItemsResult {
+        if (!PlaybackNetworkStateStore.current.connected) return LibraryItemsResult(emptyList(), complete = false)
+        val services = PluginServicesStore.current ?: return LibraryItemsResult(emptyList(), complete = true)
+        services.awaitReady()
+        if (!PlaybackNetworkStateStore.current.connected) return LibraryItemsResult(emptyList(), complete = false)
         val owner =
             effectiveMusicFrontendOwner().takeIf(String::isNotEmpty)
                 ?: return LibraryItemsResult(emptyList(), complete = true)
@@ -661,15 +679,15 @@ class YouTubeRepository(
         if (PluginServicesStore.libraryAccounts.value[owner]?.loggedIn == false) {
             return LibraryItemsResult(emptyList(), complete = true)
         }
-        val services = PluginServicesStore.current ?: return LibraryItemsResult(emptyList(), complete = true)
-        services.awaitReady()
         val items = linkedMapOf<String, YTItem>()
         val seen = mutableSetOf<String>()
         var continuation: String? = null
         var complete = true
 
         fun requireCurrentAccount() {
-            if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
+            if (!PlaybackNetworkStateStore.current.connected ||
+                owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)
+            ) {
                 throw CancellationException("Library source changed")
             }
         }
@@ -708,6 +726,7 @@ class YouTubeRepository(
         params: String? = null,
         requestSession: InnerTube.SessionSnapshot = innerTube.sessionSnapshot(),
     ): PaginationResult<YTItem> {
+        if (Settings.shared.offlineMode) return PaginationResult(emptyList(), complete = false)
         val voteRevision = SongLikeState.voteObservationRevision()
         requireCurrentSession(requestSession)
         val firstResponse =
@@ -1638,10 +1657,16 @@ class YouTubeRepository(
     }
 
     private suspend fun <T> providerCatalogLookup(request: suspend (PluginServices) -> T): T? {
-        if (usesProviderCatalog && effectiveMusicFrontendOwner().isEmpty()) return null
         if (!PlaybackNetworkStateStore.current.connected) return null
         val services = PluginServicesStore.current ?: return null
-        return request(services)
+        if (usesProviderCatalog) {
+            if (Settings.shared.musicFrontendOwner.toHomeSelection() == HomeSelection.Offline) return null
+            services.awaitReady()
+        }
+        if (!PlaybackNetworkStateStore.current.connected) return null
+        val owner = effectiveMusicFrontendOwner()
+        if (usesProviderCatalog && owner.isEmpty()) return null
+        return request(services).takeIf { PlaybackNetworkStateStore.current.connected && owner == effectiveMusicFrontendOwner() }
     }
 
     private suspend fun searchProviderCatalog(
@@ -1689,7 +1714,7 @@ class YouTubeRepository(
     }
 
     suspend fun getSearchSuggestions(query: String): SearchSuggestions? =
-        if (usesProviderCatalog) {
+        if (usesProviderCatalog || Settings.shared.offlineMode) {
             searchOffline(query).take(8).takeIf { it.isNotEmpty() }?.let { SearchSuggestions(emptyList(), it) }
         } else {
             searchOperations.getSearchSuggestions(query)
@@ -1702,7 +1727,7 @@ class YouTubeRepository(
     suspend fun getSearchHistory(): List<YouTubeSearchHistoryEntry>? = getSearchHistory(innerTube.sessionSnapshot())
 
     internal suspend fun getSearchHistory(session: InnerTube.SessionSnapshot): List<YouTubeSearchHistoryEntry>? =
-        withSearchHistorySession(session) { it.getSearchHistory() }
+        if (Settings.shared.offlineMode) null else withSearchHistorySession(session) { it.getSearchHistory() }
 
     suspend fun removeSearchHistoryItems(feedbackTokens: List<String>) =
         removeSearchHistoryItems(feedbackTokens, innerTube.sessionSnapshot())
@@ -1716,6 +1741,7 @@ class YouTubeRepository(
         session: InnerTube.SessionSnapshot,
         block: suspend (YouTubeSearchOperations) -> T,
     ): T {
+        check(!Settings.shared.offlineMode) { "Search history is unavailable in offline mode" }
         requireCurrentSession(session)
         val requestTube = innerTube.createIsolatedSession(true)
         requestTube.replaceSession(session.cookie, session.visitorData, session.dataSyncId, session.authUser, session.useLoginForBrowse)
@@ -1726,7 +1752,10 @@ class YouTubeRepository(
         }
     }
 
-    suspend fun clearSearchHistory(initialFeedbackTokens: List<String>) = searchOperations.clearSearchHistory(initialFeedbackTokens)
+    suspend fun clearSearchHistory(initialFeedbackTokens: List<String>) {
+        check(!Settings.shared.offlineMode) { "Search history is unavailable in offline mode" }
+        searchOperations.clearSearchHistory(initialFeedbackTokens)
+    }
 
     suspend fun searchFiltered(
         query: String,
@@ -2583,7 +2612,7 @@ class YouTubeRepository(
         params: String? = null,
     ): RadioQueuePage {
         if (!PlaybackNetworkStateStore.current.connected ||
-            (usesProviderCatalog && effectiveMusicFrontendOwner().isEmpty()) ||
+            (usesProviderCatalog && Settings.shared.musicFrontendOwner.toHomeSelection() == HomeSelection.Offline) ||
             videoId.startsWith("file:", ignoreCase = true) || databaseProvider()
                 ?.dao()
                 ?.getSongById(videoId)
@@ -2601,7 +2630,7 @@ class YouTubeRepository(
     }
 
     suspend fun continueRadioQueue(continuation: String): RadioQueuePage {
-        if (!PlaybackNetworkStateStore.current.connected || (usesProviderCatalog && effectiveMusicFrontendOwner().isEmpty())) {
+        if (!PlaybackNetworkStateStore.current.connected || (usesProviderCatalog && Settings.shared.musicFrontendOwner.toHomeSelection() == HomeSelection.Offline)) {
             return offlineRadioQueue()
         }
         if (usesProviderCatalog || continuation.startsWith("metrofuse-radio:")) {
@@ -2631,7 +2660,7 @@ class YouTubeRepository(
         videoId: String,
         params: String? = null,
     ): MusicVideoCounterpart? {
-        if (usesProviderCatalog || videoId.startsWith("metrofuse:")) return null
+        if (Settings.shared.offlineMode || usesProviderCatalog || videoId.startsWith("metrofuse:")) return null
         val response = nextResponse(videoId = videoId, params = params)
         return parseMusicVideoCounterpart(response, videoId).also { counterpart ->
             if (counterpart == null) {
@@ -2641,7 +2670,7 @@ class YouTubeRepository(
     }
 
     suspend fun startArtistRadio(channelId: String): List<SongItem> {
-        if (usesProviderCatalog || channelId.startsWith("metrofuse:")) return getArtistSongs(channelId)
+        if (Settings.shared.offlineMode || usesProviderCatalog || channelId.startsWith("metrofuse:")) return getArtistSongs(channelId)
         return try {
             val session = innerTube.sessionSnapshot()
             val artistResponse =
@@ -2670,6 +2699,7 @@ class YouTubeRepository(
 
     suspend fun getSongsMetadata(videoIds: List<String>): List<SongItem> {
         if (videoIds.isEmpty()) return emptyList()
+        if (Settings.shared.offlineMode) return offlineSongMetadata(videoIds)
         val pluginIds = videoIds.filter { it.startsWith("metrofuse:") }.distinct()
         if (usesProviderCatalog || pluginIds.isNotEmpty()) {
             val provided = pluginIds.mapNotNull { id -> providerCatalogLookup { it.metadata(id) } }
@@ -2747,7 +2777,7 @@ class YouTubeRepository(
     }
 
     suspend fun getSongAlbum(videoId: String): AlbumTiny? {
-        if (usesProviderCatalog || videoId.startsWith("metrofuse:")) return getSongMetadata(videoId)?.album
+        if (Settings.shared.offlineMode || usesProviderCatalog || videoId.startsWith("metrofuse:")) return getSongMetadata(videoId)?.album
         return try {
             val response = nextResponse(videoId = videoId)
 

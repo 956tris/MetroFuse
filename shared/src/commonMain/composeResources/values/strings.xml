@@ -5438,7 +5438,7 @@
     <string name="settings_share_apk_summary">Share the installed app package as a file</string>
     <string name="settings_system_font_summary">Use the font supplied by your operating system</string>
     <string name="settings_thumbnail_shape_summary">Choose the shape of artwork in the expanded player</string>
-    <string name="settings_audio_quality_summary">Higher quality uses more data and storage</string>
+    <string name="settings_audio_quality_summary">Auto plays saved audio at its original quality and requests lower quality on mobile, metered or struggling connections.</string>
     <!-- Translators: %1$s describes the page; %2$s is its current status or account. -->
     <string name="settings_page_status_summary" translatable="false">%1$s · %2$s</string>
     <string name="settings_resume_prompt_summary">Ask before resuming the saved queue when the app starts</string>
@@ -5610,4 +5610,9 @@
     <string name="audio_match_empty">No matches found. Try a different title or artist.</string>
     <string name="audio_match_failed">Could not search audio sources. Try again.</string>
     <string name="audio_match_unplayable">This recording could not be played. Choose another match.</string>
+    <string name="download_filter_failed">Failed</string>
+    <string name="download_filter_completed">Completed</string>
+    <string name="download_retry_failed">Retry failed</string>
+    <string name="download_eta">%1$s remaining</string>
+    <string name="download_speed">%1$s/s</string>
 </resources>

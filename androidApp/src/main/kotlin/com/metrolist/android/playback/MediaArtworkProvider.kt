@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.core.net.toUri
 import coil3.disk.DiskCache
@@ -84,6 +86,11 @@ class MediaArtworkProvider : ContentProvider() {
         }
     }
 
+    private val temporaryArtworkCleanup by lazy { Handler(Looper.getMainLooper()) }
+
+    private fun openTemporaryArtwork(file: File): ParcelFileDescriptor =
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY, temporaryArtworkCleanup) { file.delete() }
+
     override fun onCreate(): Boolean = true
 
     @OptIn(ExperimentalResourceApi::class)
@@ -110,7 +117,7 @@ class MediaArtworkProvider : ContentProvider() {
                         val file = File.createTempFile("collection-artwork-", ".webp", appContext.cacheDir)
                         try {
                             file.writeBytes(getDrawableResourceBytes(getSystemResourceEnvironment(), cover))
-                            return@withTimeout ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                            return@withTimeout openTemporaryArtwork(file)
                         } finally {
                             file.delete()
                         }
@@ -150,7 +157,7 @@ class MediaArtworkProvider : ContentProvider() {
                                         throw FileNotFoundException()
                                     }
                                 }
-                                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                                openTemporaryArtwork(file)
                             } finally {
                                 file.delete()
                             }

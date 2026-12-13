@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_music_include_folders">Include folders</string>
+    <string name="local_music_exclude_folders">Exclude folders</string>
+    <string name="local_music_scan_filter_relative">All device music folders are included.</string>
+    <string name="local_music_scan_filter_absolute">All added music folders are included.</string>
+    <string name="local_music_scan_minimum_duration">Minimum track length (seconds)</string>
+    <string name="local_music_save_filters">Save filters and rescan</string>
+    <!-- %1$s is the name of the folder list, such as Include folders. -->
+    <string name="local_music_browse_folder">Browse · %1$s</string>
+    <string name="local_music_no_exclusions">No excluded folders.</string>
+    <string name="local_music_remove_filter_folder">Remove %1$s from the filter</string>
+    <string name="local_music_folder_picker_title">Select folders</string>
+    <string name="local_music_browse_storage">Browse device storage</string>
+    <string name="local_music_indexed_folders">Folders containing audio</string>
+    <string name="local_music_picker_empty">No audio folders found.</string>
+    <string name="local_music_unknown_folder_location">Choose a folder on internal storage or an SD card.</string>
+    <string name="local_music_folder_picker_unavailable">The system folder picker is unavailable.</string>
+    <string name="local_music_primary_storage">Internal storage</string>
+    <string name="local_music_folder_outside_roots">Choose a folder inside an added music folder.</string>
+    <string name="local_music_add_selected_folders">Add selected folders</string>
+</resources>

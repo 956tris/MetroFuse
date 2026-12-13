@@ -14,6 +14,30 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class HttpFailureLogJvmTest {
+    @Test
+    fun offlineModeRejectsHostHttpBeforeDnsOrSocketCreation() {
+        val store = com.metrolist.shared.settings.Settings
+        val previous = store.sharedOverrideForTest()
+        val settings = com.metrolist.shared.settings.Settings(com.russhwolf.settings.MapSettings())
+        settings.offlineMode = true
+        store.replaceSharedForTest(settings)
+        var attempts = 0
+        try {
+            val client = sharedOkHttpClient.newBuilder().dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String): List<java.net.InetAddress> {
+                    attempts++
+                    error("Offline request reached DNS")
+                }
+            }).build()
+            kotlin.test.assertFailsWith<IOException> {
+                client.newCall(okhttp3.Request.Builder().url("https://offline-check.invalid/audio").build()).execute().close()
+            }
+            assertEquals(0, attempts)
+        } finally {
+            store.replaceSharedForTest(previous)
+        }
+    }
+
     @AfterTest
     fun tearDown() {
         PlaybackEventLog.clear()

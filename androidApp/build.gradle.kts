@@ -225,7 +225,7 @@ android {
         applicationId = "com.metrofuse.music"
         minSdk = 24
         targetSdk = 37
-        versionCode = 814
+        versionCode = 815
         versionName = appVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -403,6 +403,7 @@ dependencies {
     implementation(project(":shared"))
 
     implementation(libs.activity)
+    implementation("androidx.work:work-runtime:2.10.1")
     implementation(libs.lifecycle.process)
     implementation(libs.material3)
     implementation(libs.androidx.navigation3.ui)

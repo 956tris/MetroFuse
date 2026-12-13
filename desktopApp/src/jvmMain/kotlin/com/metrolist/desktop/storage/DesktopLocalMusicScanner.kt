@@ -1,11 +1,17 @@
 package com.metrolist.desktop.storage
 
 import com.metrolist.shared.local.LocalTrack
+import com.metrolist.shared.local.MAX_LOCAL_LYRICS_LENGTH
+import com.metrolist.shared.local.parseLocalReplayGain
+import com.metrolist.shared.local.parseLocalTrackNumber
 import com.metrolist.shared.playback.ffmpeg.FFmpegFrameGrabber
 import com.metrolist.shared.utils.XdgUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -27,6 +33,7 @@ import org.bytedeco.ffmpeg.global.avutil.av_dict_set
 import org.bytedeco.javacpp.Pointer
 import java.io.File
 import java.io.IOException
+import java.net.URI
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -41,20 +48,29 @@ internal data class DesktopLocalMusicScan(
     val tracks: List<LocalTrack>,
     val unreadablePaths: List<String>,
     val skippedUnchangedCount: Int = 0,
+    val scannedRoots: Set<Path> = emptySet(),
+    val observedUris: Set<String> = emptySet(),
 )
 
 internal class DesktopLocalMusicScanner(
+    private val metadataParallelism: Int = 4,
     private val metadata: (File, Job?) -> LocalTrack? = DesktopLocalMusicMetadata()::read,
 ) {
+    private data class Candidate(val file: File, val uri: String, val lastModified: Long)
+
     suspend fun scan(
         folders: List<File>,
+        minimumDurationSeconds: Int = 0,
+        includesFolder: (String) -> Boolean = { true },
         shouldSkip: (uri: String, lastModifiedMillis: Long) -> Boolean = { _, _ -> false },
     ): DesktopLocalMusicScan =
         withContext(Dispatchers.IO) {
             val context = currentCoroutineContext()
-            val tracks = linkedMapOf<String, LocalTrack>()
             val visited = mutableSetOf<Path>()
             val failures = mutableListOf<String>()
+            val scannedRoots = mutableSetOf<Path>()
+            val observedUris = mutableSetOf<String>()
+            val candidates = mutableListOf<Candidate>()
             var skippedUnchanged = 0
             for (folder in folders.distinctBy { it.canonicalPath }) {
                 context.ensureActive()
@@ -62,7 +78,8 @@ internal class DesktopLocalMusicScanner(
                     failures += folder.absolutePath
                     continue
                 }
-                val rootPath = folder.toPath()
+                val rootPath = folder.canonicalFile.toPath()
+                scannedRoots.add(rootPath)
                 Files.walkFileTree(
                     rootPath,
                     object : SimpleFileVisitor<Path>() {
@@ -93,12 +110,13 @@ internal class DesktopLocalMusicScanner(
                             try {
                                 val canonical = file.canonicalFile
                                 val uri = canonical.toURI().toASCIIString()
-                                val lastModified = attributes.lastModifiedTime().toMillis()
+                                if (!includesFolder(canonical.parent) || !observedUris.add(uri)) return FileVisitResult.CONTINUE
+                                val lastModified = maxOf(attributes.lastModifiedTime().toMillis(), sidecarLyrics(canonical)?.lastModified() ?: 0)
                                 if (shouldSkip(uri, lastModified)) {
                                     skippedUnchanged++
                                     return FileVisitResult.CONTINUE
                                 }
-                                metadata(canonical, context[Job])?.let { tracks[it.uri] = it }
+                                candidates += Candidate(canonical, uri, lastModified)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
@@ -127,13 +145,56 @@ internal class DesktopLocalMusicScanner(
                     },
                 )
             }
-            DesktopLocalMusicScan(tracks.values.toList(), failures.distinct(), skippedUnchanged)
+            val tracks = mutableListOf<LocalTrack>()
+            val dispatcher = Dispatchers.IO.limitedParallelism(metadataParallelism)
+            for (batch in candidates.chunked(METADATA_BATCH_SIZE)) {
+                val results =
+                    coroutineScope {
+                        batch
+                            .map { candidate ->
+                                async(dispatcher) {
+                                    ensureActive()
+                                    try {
+                                        val track =
+                                            metadata(candidate.file, coroutineContext[Job])
+                                                ?.takeIf { it.durationSeconds >= minimumDurationSeconds }
+                                                ?.copy(uri = candidate.uri, dateModifiedMillis = candidate.lastModified.takeIf { it > 0 })
+                                        track to null
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        null to candidate.file.absolutePath
+                                    }
+                                }
+                            }.awaitAll()
+                    }
+                results.forEach { (track, failedPath) ->
+                    if (track != null) tracks += track
+                    if (failedPath != null) failures += failedPath
+                }
+            }
+            DesktopLocalMusicScan(tracks, failures.distinct(), skippedUnchanged, scannedRoots, observedUris)
         }
 
     companion object {
         private val SKIPPED_DIRECTORIES = setOf(".git", "node_modules")
+        private const val METADATA_BATCH_SIZE = 32
         private val AUDIO_EXTENSIONS =
             setOf("mp3", "m4a", "mp4", "aac", "flac", "wav", "ogg", "opus", "wma", "aif", "aiff", "mka", "ape", "wv", "alac", "ac3", "dts")
+    }
+}
+
+internal fun DesktopLocalMusicScan.confirmedMissingFiles(
+    knownUris: Iterable<String>,
+    includesFolder: (String) -> Boolean,
+): Set<String> {
+    val failed = unreadablePaths.map { File(it).toPath().toAbsolutePath().normalize() }
+    return knownUris.filterTo(mutableSetOf()) { uri ->
+        if (!uri.startsWith("file:") || uri in observedUris) return@filterTo false
+        val path = runCatching { File(URI(uri)).toPath().toAbsolutePath().normalize() }.getOrNull() ?: return@filterTo false
+        val parent = path.parent ?: return@filterTo false
+        scannedRoots.any { path.startsWith(it) && Files.isReadable(it) } &&
+            includesFolder(parent.toString()) && failed.none { path.startsWith(it) } && Files.notExists(path)
     }
 }
 
@@ -177,6 +238,7 @@ internal class DesktopLocalMusicMetadata(
             val tags = readTags(context.metadata()) + readTags(audio.metadata())
 
             fun tag(vararg names: String): String? = names.firstNotNullOfOrNull { tags[it]?.trim()?.takeIf(String::isNotBlank) }
+            val lrc = sidecarLyrics(file)
             val cover =
                 (0 until context.nb_streams())
                     .asSequence()
@@ -192,13 +254,22 @@ internal class DesktopLocalMusicMetadata(
             return LocalTrack(
                 uri = file.toURI().toASCIIString(),
                 title = tag("title") ?: file.nameWithoutExtension.ifBlank { file.name },
-                artist = tag("artist", "album_artist", "albumartist"),
+                artist = tag("artist"),
                 album = tag("album"),
                 year = tag("date", "year")?.take(4)?.toIntOrNull(),
-                trackNumber = tag("track", "tracknumber")?.substringBefore('/')?.toIntOrNull(),
+                trackNumber = parseLocalTrackNumber(tag("track", "tracknumber")),
                 durationSeconds = (context.duration() / AV_TIME_BASE).coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
                 artworkUri = cover?.toURI()?.toASCIIString(),
-                dateModifiedMillis = file.lastModified().takeIf { it > 0 },
+                dateModifiedMillis = maxOf(file.lastModified(), lrc?.lastModified() ?: 0L).takeIf { it > 0 },
+                albumArtist = tag("album_artist", "albumartist"),
+                discNumber = parseLocalTrackNumber(tag("disc", "discnumber", "disc_number")),
+                genre = tag("genre"),
+                replayGainTrackDb = parseLocalReplayGain(tag("replaygain_track_gain")),
+                replayGainAlbumDb = parseLocalReplayGain(tag("replaygain_album_gain")),
+                iTunNorm = tag("itunnorm"),
+                lyrics = lrc?.let(::readSidecarLyrics)
+                    ?: tag("syncedlyrics", "lyrics", "unsyncedlyrics", "uslt")
+                    ?: tags.entries.firstOrNull { it.key.startsWith("lyrics-") }?.value,
             )
         } finally {
             av_dict_free(options)
@@ -270,3 +341,23 @@ internal class DesktopLocalMusicMetadata(
                 it.nameWithoutExtension.lowercase(Locale.ROOT) in setOf("cover", "folder", "front", "album")
         }
 }
+
+private fun sidecarLyrics(file: File): File? =
+    listOf("lrc", "LRC").firstNotNullOfOrNull { extension ->
+        file.resolveSibling("${file.nameWithoutExtension}.$extension").takeIf(File::isFile)
+    }
+
+private fun readSidecarLyrics(file: File): String? =
+    runCatching {
+        file.inputStream().use { stream ->
+            val bytes = stream.readNBytes(MAX_LOCAL_LYRICS_LENGTH + 1)
+            if (bytes.size > MAX_LOCAL_LYRICS_LENGTH) return@use null
+            val text =
+                when {
+                    bytes.size >= 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xfe.toByte() -> bytes.toString(Charsets.UTF_16LE)
+                    bytes.size >= 2 && bytes[0] == 0xfe.toByte() && bytes[1] == 0xff.toByte() -> bytes.toString(Charsets.UTF_16BE)
+                    else -> bytes.toString(Charsets.UTF_8)
+                }
+            text.removePrefix("\uFEFF").trim().takeIf(String::isNotEmpty)
+        }
+    }.getOrNull()

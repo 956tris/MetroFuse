@@ -69,6 +69,31 @@ class M4aMetadataTest {
     }
 
     @Test
+    fun richerTagsUseTheStandardTextIndexAndCoverAtoms() {
+        val file = Files.createTempFile("m4a-rich-tags", ".m4a").toFile()
+        val cover = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte())
+        try {
+            file.writeBytes(box("mdat", byteArrayOf(1, 2, 3, 4)) + box("moov", box("trak", byteArrayOf())))
+            tagMuxedM4a(
+                file,
+                AudioExportMetadata("Track", "Artist", "Album", "Album Artist", 7, 2, 2024, AudioExportArtwork("image/jpeg", cover, 64, 64)),
+            )
+            val written = tagData(boxes(file.readBytes()).single { it.first == "moov" }.second)
+            assertEquals(1, written.getValue("aART").first)
+            assertEquals("Album Artist", written.getValue("aART").second.decodeToString())
+            assertEquals("2024", written.getValue("©day").second.decodeToString())
+            assertEquals(0, written.getValue("trkn").first)
+            assertEquals(0, written.getValue("disk").first)
+            assertEquals(7, ByteBuffer.wrap(written.getValue("trkn").second).getShort(2).toInt())
+            assertEquals(2, ByteBuffer.wrap(written.getValue("disk").second).getShort(2).toInt())
+            assertEquals(13, written.getValue("covr").first)
+            assertArrayEquals(cover, written.getValue("covr").second)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun malformedAndFragmentedFilesCannotBeReportedAsTagged() {
         val file = Files.createTempFile("m4a-invalid", ".m4a").toFile()
         val movie = box("moov", byteArrayOf())
@@ -95,7 +120,13 @@ class M4aMetadataTest {
         }
     }
 
-    private fun tags(movie: ByteArray): Map<String, String> {
+    private fun tags(movie: ByteArray): Map<String, String> =
+        tagData(movie).mapValues { (_, data) ->
+            assertEquals(1, data.first)
+            data.second.decodeToString()
+        }
+
+    private fun tagData(movie: ByteArray): Map<String, Pair<Int, ByteArray>> {
         val udta = boxes(movie).single { it.first == "udta" }.second
         val meta = boxes(udta).single { it.first == "meta" }.second
         assertEquals(0, ByteBuffer.wrap(meta).int)
@@ -106,9 +137,9 @@ class M4aMetadataTest {
             val data = boxes(payload).single()
             assertEquals("data", data.first)
             val buffer = ByteBuffer.wrap(data.second)
-            assertEquals(1, buffer.int)
+            val kind = buffer.int
             assertEquals(0, buffer.int)
-            type to ByteArray(buffer.remaining()).also(buffer::get).decodeToString()
+            type to (kind to ByteArray(buffer.remaining()).also(buffer::get))
         }
     }
 

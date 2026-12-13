@@ -13,6 +13,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.Locale
 
 suspend fun localPlaybackResource(
@@ -26,7 +28,15 @@ suspend fun localPlaybackResource(
         try {
             val length =
                 if (uri.scheme == "file") {
-                    val file = uri.path?.let(::File)?.takeIf { it.isFile && it.canRead() } ?: return@withContext null
+                    if (!uri.authority.isNullOrEmpty()) return@withContext null
+                    val fileUri =
+                        try {
+                            URI(id)
+                        } catch (_: URISyntaxException) {
+                            val path = uri.path ?: return@withContext null
+                            URI("file", null, path, null)
+                        }
+                    val file = File(fileUri).takeIf { it.isFile && it.canRead() } ?: return@withContext null
                     file.length()
                 } else {
                     context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: return@withContext null

@@ -1,0 +1,6 @@
+MetroFuse 10.0.0 Stable
+• Play downloaded and cached music offline and search by lyrics, songs, albums and artists.
+• Manage downloads with queue controls, storage limits and separate audio quality.
+• Auto requests lower streaming quality on constrained connections.
+• Home and Library remember the selected source when you reopen the app.
+• Import local music with richer tags, folder filters and ReplayGain.

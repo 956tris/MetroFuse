@@ -152,6 +152,23 @@ class DownloadedPlaylistOfflineTest {
         }
 
     @Test
+    fun namespacedPlaylistObservesEligibilityChangesInTheSongTable() =
+        runBlocking {
+            val id = "metrofuse:fixture:playlist"
+            val song = songs.first().copy(isUnavailable = true)
+            val dao = database.dao()
+            dao.upsertHistorySong(song)
+            dao.insert(PlaylistEntity(id = "LPprovider", name = "Provider playlist", browseId = id))
+            dao.insert(PlaylistSongMap(playlistId = "LPprovider", songId = song.id))
+            val membership = DownloadedPlaylists.membership(database, "playlist:$id")
+            assertEquals(emptyList(), membership.first())
+
+            val entity = checkNotNull(dao.getSongById(song.id)).song
+            dao.update(entity.copy(isUnavailable = false))
+            assertEquals(listOf(song.id), membership.first().map { it.id })
+        }
+
+    @Test
     fun downloadFiltersDoNotRemoveStoredPlaylistMembers() =
         runBlocking {
             BlockedContent.rememberDislikedSong(songs.last())

@@ -248,15 +248,42 @@ private class VerifyReleaseDistributableAction(
         check(listOf(baseArchive, windowsBaseArchive).any { it.isFile && it.length() > 0 }) {
             "Release distributable must contain a base CDS archive"
         }
-        val launcherConfig = root.walkTopDown().single { it.name == "$appName.cfg" }.readText()
-        listOf(
-            "-Xshare:auto",
-            "-XX:+VerifySharedSpaces",
-            "-XX:+AutoCreateSharedArchive",
-            "-XX:SharedArchiveFile=",
-            "-Dmetrolist.cds.cache=",
-        ).forEach { option ->
-            check(launcherConfig.contains("java-options=$option")) { "Release launcher is missing $option" }
+        val launcherOptions =
+            root.walkTopDown().single { it.name == "$appName.cfg" }.readLines()
+                .filter { it.startsWith("java-options=") }
+                .map { it.removePrefix("java-options=") }
+        check("-Xshare:auto" in launcherOptions) { "Release launcher is missing -Xshare:auto" }
+        val customArchiveOptions =
+            listOf(
+                "-XX:+VerifySharedSpaces",
+                "-XX:+AutoCreateSharedArchive",
+                "-XX:SharedArchiveFile=",
+                "-Dmetrolist.cds.cache=",
+            )
+        customArchiveOptions.forEach { option ->
+            val present = launcherOptions.any { it.startsWith(option) }
+            if (platform == "win") {
+                check(!present) { "Windows release launcher must use the bundled base archive without $option" }
+            } else {
+                check(present) { "Release launcher is missing $option" }
+            }
+        }
+        if (platform == "win") {
+            listOf(
+                "-XX:CICompilerCount=2",
+                "-XX:ConcGCThreads=1",
+                "-XX:G1ConcRefinementThreads=1",
+                "-XX:HeapSizePerGCThread=64m",
+                "-Dkotlinx.coroutines.scheduler.core.pool.size=2",
+            ).forEach { option ->
+                val prefix = option.substringBefore('=') + "="
+                check(launcherOptions.singleOrNull { it.startsWith(prefix) } == option) {
+                    "Windows release launcher must configure exactly one $option"
+                }
+            }
+            check(launcherOptions.none { it.startsWith("-XX:ActiveProcessorCount=") || it.startsWith("-XX:ParallelGCThreads=") }) {
+                "Windows release launcher must size parallel GC workers using the available processors"
+            }
         }
         val jars = root.walkTopDown().filter { it.isFile && it.extension.equals("jar", ignoreCase = true) }.toList()
         if (jars.isEmpty()) throw GradleException("Release distributable contains no JARs at ${root.absolutePath}")

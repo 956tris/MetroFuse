@@ -228,9 +228,9 @@ class AutomotiveQueuePolicyTest {
     @Test
     fun offlineCoordinatorDoesNotBootstrapOrExtendRadio() =
         runBlocking {
-            val previousNetwork = PlaybackNetworkStateStore.current
             val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
             Settings.replaceSharedForTest(Settings(MapSettings()))
+            val previousNetwork = PlaybackNetworkStateStore.current
             try {
                 Settings.shared.autoLoadMore = true
                 PlaybackNetworkStateStore.publish(PlaybackNetworkState("offline-test", false))

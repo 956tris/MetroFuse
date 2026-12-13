@@ -100,6 +100,9 @@ import com.metrolist.shared.generated.resources.add_to_playlist
 import com.metrolist.shared.generated.resources.add_to_queue
 import com.metrolist.shared.generated.resources.cancel
 import com.metrolist.shared.generated.resources.delete_downloaded_audio
+import com.metrolist.shared.generated.resources.download_keep_collection
+import com.metrolist.shared.generated.resources.download_keep_latest_episodes
+import com.metrolist.shared.generated.resources.download_stop_tracking
 import com.metrolist.shared.generated.resources.delete_playlist
 import com.metrolist.shared.generated.resources.dislike_song
 import com.metrolist.shared.generated.resources.downloading_percent
@@ -155,6 +158,8 @@ import com.metrolist.shared.model.speedDialItemId
 import com.metrolist.shared.model.toSongItem
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.state.GlobalYouTubeRepository
+import com.metrolist.shared.storage.DownloadedPlaylists
+import com.metrolist.shared.storage.trackedDownloadCollectionId
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.Material3MenuGroup
@@ -342,7 +347,7 @@ fun AlbumContextMenu(
             onDownload = { withMediaSongs(album, songs) { loaded -> loaded.forEach(DownloadManager::download) } },
             onHideFromLibrary = onHideFromLibrary,
             onGoToArtist = ArtistState::fetchArtistData,
-            additionalActions = additionalActions + pluginActions,
+            additionalActions = additionalActions + pluginActions + listOfNotNull(collectionTrackingAction(album, onDismiss)),
         )
     }
 }
@@ -427,6 +432,7 @@ fun PlaylistContextMenu(
         val playback = LocalPlaybackController.current
         val isPinned = HomeState.uiState.speedDialPinnedIds.any { speedDialItemId(it) == speedDialItemId(playlist.id) }
         val builtin = BuiltinPlaylist.fromId(playlist.id)
+        val trackingAction = collectionTrackingAction(playlist, onDismiss)
         if (builtin in setOf(BuiltinPlaylist.HISTORY, BuiltinPlaylist.NEW_EPISODES, BuiltinPlaylist.SAVED_EPISODES)) {
             return@MediaContextMenu playlistMediaMenuModel(
                 playlist = playlist,
@@ -435,7 +441,7 @@ fun PlaylistContextMenu(
                 onTogglePin = {
                     if (isPinned) HomeState.unpinSpeedDialItem(playlist.id) else HomeState.pinSpeedDialItem(playlist)
                 },
-                additionalActions = additionalActions + pluginActions,
+                additionalActions = additionalActions + pluginActions + listOfNotNull(trackingAction),
             )
         }
         val isAuto = playlist.id.startsWith("auto:")
@@ -517,7 +523,7 @@ fun PlaylistContextMenu(
             onSelect = onSelect,
             onRename = onRename,
             onDelete = onDelete,
-            additionalActions = additionalActions + pluginActions,
+            additionalActions = additionalActions + pluginActions + listOfNotNull(trackingAction),
         )
     }
     PopupContent(removal.pendingIds) { ids ->
@@ -636,8 +642,42 @@ fun PodcastContextMenu(
             onToggleSaved = onToggleSaved,
             onRemoveFromLibrary = onRemoveFromLibrary,
             onDownload = { withMediaSongs(podcast, songs) { loaded -> loaded.forEach(DownloadManager::download) } },
-            additionalActions = additionalActions,
+            additionalActions = additionalActions + listOfNotNull(collectionTrackingAction(podcast, onDismiss)),
         )
+    }
+}
+
+@Composable
+private fun collectionTrackingAction(item: YTItem, onDismiss: () -> Unit): PlayerMenuAction? {
+    val key = trackedDownloadCollectionId(item) ?: return null
+    val tracking = DownloadedPlaylists.contains(key)
+    val label =
+        when {
+            tracking -> Res.string.download_stop_tracking
+            item is PodcastItem -> Res.string.download_keep_latest_episodes
+            else -> Res.string.download_keep_collection
+        }
+    return PlayerMenuAction(
+        if (tracking) MetrolistIcons.Default.Close else MetrolistIcons.Outlined.OfflinePin,
+        stringResource(label),
+    ) {
+        if (tracking) {
+            DownloadedPlaylists.stop(key)
+        } else {
+            DownloadedPlaylists.track(key)
+            AppState.scope.launch {
+                try {
+                    val database = GlobalContext.get().get<MusicDatabase>()
+                    val songs = withContext(Dispatchers.IO) { DownloadedPlaylists.songs(key, database) }
+                    if (DownloadedPlaylists.contains(key)) DownloadManager.downloadAll(songs)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    AppState.snackbarHostState.showSnackbar(getString(Res.string.error_unknown))
+                }
+            }
+        }
+        onDismiss()
     }
 }
 

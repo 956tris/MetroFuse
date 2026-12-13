@@ -1,12 +1,31 @@
 package com.metrolist.desktop.utils
 
 import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class ComposeTrayIconResourcesTest {
+    @Test
+    fun nativeTrayExtractsIconsFromDirectoriesWithReservedAndNonAsciiCharacters() {
+        val directory = createTempDirectory("MetroFuse # + ! é ").toFile()
+        try {
+            val expected = byteArrayOf(1, 2, 3)
+            val file = File(directory, "tray # + ! é.ico").apply { writeBytes(expected) }
+            val extractor = Class.forName("dev.nucleusframework.composenativetray.utils.JarResourceExtractorKt")
+                .getMethod("extractToTempIfDifferent", String::class.java)
+            val extracted = extractor.invoke(null, nativeTrayIconArgument(file.absolutePath)) as File
+            try {
+                assertContentEquals(expected, extracted.readBytes())
+            } finally {
+                extracted.delete()
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
     @Test
     fun trayIconPathsResolveToCachedPngAndIcoFilesWithValidHeaders() {
         val (lightPngPath, windowsIcoPath) = ComposeTrayManager.resolveTrayIconPaths(isMacDarkMenu = true)

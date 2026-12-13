@@ -697,6 +697,11 @@ fun StorageSettingsScreen(
                         isFirst = true,
                         isLast = false,
                     )
+                    com.metrolist.shared.ui.settings.DownloadPreferences(android = true) {
+                        val (checked, needsRepair) = audioCacheManager.verifyDownloads()
+                        if (needsRepair.isNotEmpty()) songDownloadManager.downloadAll(needsRepair)
+                        checked to needsRepair.size
+                    }
                     val isCustomLocation = downloadLocation == AudioCacheManager.LOCATION_CUSTOM
                     SettingsSubScreenItemRow(
                         item =

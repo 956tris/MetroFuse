@@ -61,15 +61,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -85,7 +78,6 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import coil3.compose.setSingletonImageLoaderFactory
 import com.materialkolor.ktx.isLight
-import com.materialkolor.utils.ColorUtils
 import com.metrolist.desktop.backup.DesktopBackupRestoreManager
 import com.metrolist.desktop.crash.DesktopCrashRecovery
 import com.metrolist.desktop.deviceconnect.DesktopDeviceConnect
@@ -205,6 +197,7 @@ import com.metrolist.shared.ui.components.LocalDownloadedSongIds
 import com.metrolist.shared.ui.components.LocalVisualWorkActive
 import com.metrolist.shared.ui.components.PopupVisibility
 import com.metrolist.shared.ui.navigation.LocalNavigationContainerState
+import com.metrolist.shared.ui.navigation.LocalRootContentActive
 import com.metrolist.shared.ui.navigation.LocalNavigator
 import com.metrolist.shared.ui.navigation.NavigationContentProvider
 import com.metrolist.shared.ui.navigation.Navigator
@@ -240,7 +233,6 @@ import org.koin.core.context.stopKoin
 import sun.misc.Signal
 import sun.misc.SignalHandler
 import java.awt.EventQueue
-import java.awt.Frame
 import java.awt.GraphicsEnvironment
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
@@ -250,7 +242,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.imageio.ImageIO
 import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
 import kotlin.system.exitProcess
@@ -334,7 +325,7 @@ private fun WindowScope.AppContent(
                 val border = colorScheme.outline.toArgb()
                 val dark = colorScheme.background.luminance() < 0.5f
                 ComposeTrayManager.setThemeColors(bg, fg, border, dark)
-                if (!isLinux) {
+                if (!isLinux && !OsUtil.isWindows) {
                     window.background = colorScheme.background.toAwtColor()
                 }
             } catch (_: Exception) {
@@ -599,11 +590,11 @@ private fun WindowScope.WindowsWindowBackground(color: Color) {
     val window = window as? ComposeWindow ?: return
     LaunchedEffect(window, color) {
         val background = color.toAwtColor()
-        window.background = background
-        window.contentPane.background = background
+        if (window.background != background) window.background = background
+        if (window.contentPane.background != background) window.contentPane.background = background
         window.findSkiaLayer()?.let { layer ->
-            layer.background = background
-            layer.canvas.background = background
+            if (layer.background != background) layer.background = background
+            if (layer.canvas.background != background) layer.canvas.background = background
         }
     }
 }
@@ -944,7 +935,7 @@ private fun runDesktopApp(args: Array<String>) {
                     LastFM.sessionKey = settings.lastFmSession.ifBlank { null }
                     ScrobbleSessions.restorePersistedAccounts()
                 }
-                launch(Dispatchers.IO) { SongCacheManager.cacheDir }
+
                 launch(Dispatchers.IO) { LibraryState.downloadStates }
                 launch(Dispatchers.IO) { PlayerState.player }
                 HomeState.setLikedSongsName(likedSongsNameDeferred.await())
@@ -954,6 +945,13 @@ private fun runDesktopApp(args: Array<String>) {
             // composition reads them for the first time, Compose rejects states newer than its snapshot and crashes.
             SongLikeState.likedSongIds
             LyricsState.currentLyricsEntries
+
+            applicationScope.launch(Dispatchers.IO) {
+                startup.appFrame.await()
+                // Leave the first moments of the visible UI to input and initial layout.
+                delay(2_000L)
+                SongCacheManager.observeSmartMix(database)
+            }
         }
 
         AuthState.loadSession()
@@ -997,6 +995,7 @@ private fun runDesktopApp(args: Array<String>) {
 
         backendReady = true
         startup.appFrame.await()
+        AppState.scheduleStartupUpdateCheck()
         applicationScope.launch(Dispatchers.IO) {
             DesktopNativeCrashRecovery.start()
             if (settings.desktopOnboardingComplete) SentryManager.initialize()
@@ -1026,6 +1025,7 @@ private fun runDesktopApp(args: Array<String>) {
     applicationScope.launch(Dispatchers.IO) { ThemeUtils.observeSystemTheme() }
     startupJob = applicationScope.launch { initializeBackend() }
 
+    startup.trace("compose-begin")
     application {
         if (!uiVisible) {
             SideEffect { uiDisposed.complete(Unit) }
@@ -1093,65 +1093,7 @@ private fun runDesktopApp(args: Array<String>) {
         }
 
         @Suppress("DEPRECATION")
-        val logoPainter = painterResource("logo.svg")
-        val iconColor =
-            resolveDesktopSeedColor(UiState.seedColor)
-
-        val dynamicIcon =
-            remember(iconColor) {
-                object : Painter() {
-                    override val intrinsicSize: Size = Size(256f, 256f)
-
-                    override fun DrawScope.onDraw() {
-                        drawCircle(
-                            brush =
-                                Brush.linearGradient(
-                                    colors =
-                                        listOf(
-                                            iconColor.copy(alpha = 0.8f),
-                                            iconColor,
-                                            iconColor.copy(alpha = 0.6f),
-                                        ),
-                                    start = Offset(0f, 0f),
-                                    end = Offset(size.width, size.height),
-                                ),
-                            radius = size.minDimension / 2,
-                            center = center,
-                        )
-
-                        drawCircle(
-                            color = iconColor,
-                            radius = size.minDimension / 2.5f,
-                            center = center,
-                        )
-
-                        with(logoPainter) {
-                            val logoSize = size * 0.75f
-                            val offset =
-                                Offset((size.width - logoSize.width) / 2f, (size.height - logoSize.height) / 2f)
-                            translate(offset.x, offset.y) {
-                                draw(
-                                    logoSize,
-                                    colorFilter =
-                                        ColorFilter
-                                            .tint(
-                                                color =
-                                                    if (ColorUtils.calculateLuminance(iconColor.toArgb()) > 0.4) {
-                                                        Color(
-                                                            red = iconColor.red * (32f / 255f),
-                                                            green = iconColor.green * (32f / 255f),
-                                                            blue = iconColor.blue * (32f / 255f),
-                                                        )
-                                                    } else {
-                                                        Color.White
-                                                    },
-                                            ),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+        val windowIcon = painterResource("logo.png")
 
         val startRoute =
             remember {
@@ -1202,16 +1144,18 @@ private fun runDesktopApp(args: Array<String>) {
             state = windowState,
             undecorated = isLinux && !useSystemWindowFrame,
             transparent = false,
-            icon = dynamicIcon,
+            icon = windowIcon,
         ) {
             LaunchedEffect(window) {
                 while (!window.isShowing) delay(16L)
-                startup.windowShown.complete(Unit)
+                if (startup.windowShown.complete(Unit)) startup.trace("window-shown")
                 startup.firstFrame.await()
+                val renderApi = window.findSkiaLayer()?.renderApi
+                startup.trace("renderer", "api=$renderApi")
                 AppLogger.info(
                     "Main",
                     "Skiko render API: requested=${System.getenv("SKIKO_RENDER_API") ?: System.getProperty("skiko.renderApi") ?: "AUTO"} " +
-                        "actual=${window.findSkiaLayer()?.renderApi}",
+                        "actual=$renderApi",
                 )
             }
             if (!backendReady) {
@@ -1228,7 +1172,9 @@ private fun runDesktopApp(args: Array<String>) {
                             ) {
                                 Column(Modifier.padding(24.dp)) {
                                     Text(stringResource(Res.string.app_name), style = MaterialTheme.typography.titleLarge)
-                                    HomeLoadingPlaceholder(Modifier.fillMaxSize().padding(top = 24.dp))
+                                    CompositionLocalProvider(LocalRootContentActive provides !OsUtil.isWindows) {
+                                        HomeLoadingPlaceholder(Modifier.fillMaxSize().padding(top = 24.dp))
+                                    }
                                 }
                             }
                         }
@@ -1245,20 +1191,6 @@ private fun runDesktopApp(args: Array<String>) {
                 }
                 return@Window
             }
-            LaunchedEffect(window) {
-                runCatching {
-                    val icon =
-                        withContext(Dispatchers.IO) {
-                            Thread
-                                .currentThread()
-                                .contextClassLoader
-                                .getResourceAsStream("logo.png")
-                                ?.use(ImageIO::read)
-                        }
-                    if (icon != null) (window as? Frame)?.iconImage = icon
-                }
-            }
-
             if (OsUtil.isMac) {
                 DesktopMenuBar(
                     navigator = navigator,

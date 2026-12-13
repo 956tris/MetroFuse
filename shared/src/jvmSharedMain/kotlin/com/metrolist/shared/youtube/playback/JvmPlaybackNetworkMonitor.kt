@@ -1,5 +1,7 @@
 package com.metrolist.shared.youtube.playback
 
+import androidx.compose.runtime.snapshotFlow
+import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +50,16 @@ class JvmPlaybackNetworkMonitor(
                 combine(
                     playbackActive,
                     foregroundActive,
-                ) { playing, foreground -> playing || foreground }.distinctUntilChanged().collectLatest { active ->
+                    snapshotFlow { Settings.shared.offlineMode },
+                ) { playing, foreground, offline ->
+                    when {
+                        offline -> null
+                        playing -> pollIntervalMs
+                        foreground -> maxOf(15_000L, pollIntervalMs)
+                        else -> 60_000L
+                    }
+                }.distinctUntilChanged().collectLatest { interval ->
+                    if (interval == null) return@collectLatest
                     while (isActive) {
                         val state =
                             try {
@@ -72,7 +83,7 @@ class JvmPlaybackNetworkMonitor(
                             PlaybackNetworkStateStore.publish(state)
                             if (changed) onNetworkChanged()
                         }
-                        delay((if (active) pollIntervalMs else 60_000L).milliseconds)
+                        delay(interval.milliseconds)
                     }
                 }
             }

@@ -19,7 +19,10 @@ import androidx.sqlite.driver.AndroidSQLiteDriver
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.SongEntity
 import com.metrolist.shared.local.LocalLibraryImporter
+import com.metrolist.shared.settings.Settings
+import com.russhwolf.settings.MapSettings
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -27,6 +30,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -39,6 +43,19 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, application = Application::class, sdk = [32, 33])
 class AndroidLocalMusicTest {
+    private var previousSettings: Settings? = null
+
+    @Before
+    fun setUpSettings() {
+        previousSettings = Settings.sharedOverrideForTest()
+        Settings.replaceSharedForTest(Settings(MapSettings()))
+    }
+
+    @After
+    fun restoreSettings() {
+        Settings.replaceSharedForTest(previousSettings)
+    }
+
     @Test
     fun modernMediaStoreGrammarRejectsLegacyLocalizedCollation() {
         val failure =
@@ -62,7 +79,7 @@ class AndroidLocalMusicTest {
             ShadowContentResolver.registerProviderInternal("media", provider)
             val database = Room.inMemoryDatabaseBuilder(context, MusicDatabase::class.java).setDriver(AndroidSQLiteDriver()).build()
             try {
-                val scanner = AndroidLocalMusicScanner(context, LocalLibraryImporter(database))
+                val scanner = AndroidLocalMusicScanner(context, LocalLibraryImporter(database)) { _, track -> track }
                 val expected =
                     if (Build.VERSION.SDK_INT >=
                         33
@@ -118,7 +135,7 @@ class AndroidLocalMusicTest {
             ShadowContentResolver.registerProviderInternal("media", provider)
             val database = Room.inMemoryDatabaseBuilder(context, MusicDatabase::class.java).setDriver(AndroidSQLiteDriver()).build()
             try {
-                val scanner = AndroidLocalMusicScanner(context, LocalLibraryImporter(database))
+                val scanner = AndroidLocalMusicScanner(context, LocalLibraryImporter(database)) { _, track -> track }
                 shadowOf(context).grantPermissions(scanner.permission)
                 val uris = listOf("content://media/external/audio/media/17", "content://media/external/audio/media/18")
                 uris.forEach { uri ->
@@ -160,7 +177,7 @@ class AndroidLocalMusicTest {
     fun localUriResolutionUsesReadableDescriptorsAndDoesNotFetchRemoteSources() =
         runBlocking {
             val context = RuntimeEnvironment.getApplication()
-            val file = File(context.cacheDir, "readable.mp3").apply { writeBytes(ByteArray(2048)) }
+            val file = File(context.cacheDir, "readable % #.mp3").apply { writeBytes(ByteArray(2048)) }
             val provider = LocalAudioFixtureProvider(file)
             provider.attachInfo(context, ProviderInfo().apply { authority = "local-audio-fixture" })
             ShadowContentResolver.registerProviderInternal("local-audio-fixture", provider)
@@ -173,8 +190,13 @@ class AndroidLocalMusicTest {
             assertEquals(123L, content.durationSeconds)
             assertFalse(content.requireBoundedRange)
             assertFalse(content.allowPlaybackTrackingFallback)
-            assertNotNull(localPlaybackResource(context, Uri.fromFile(file).toString(), 123L))
-            assertNull(localPlaybackResource(context, Uri.fromFile(File(context.cacheDir, "missing.mp3")).toString(), null))
+            val fileUri = file.toURI().toASCIIString()
+            val local = requireNotNull(localPlaybackResource(context, fileUri, 123L))
+            assertEquals(fileUri, local.url)
+            assertEquals(2048L, local.contentLengthBytes)
+            assertNotNull(localPlaybackResource(context, fileUri.replace("%20", " "), 123L))
+            assertNull(localPlaybackResource(context, "file://fixture.invalid${Uri.parse(fileUri).encodedPath}", null))
+            assertNull(localPlaybackResource(context, File(context.cacheDir, "missing.mp3").toURI().toASCIIString(), null))
             assertNull(localPlaybackResource(context, "https://fixture.invalid/audio.mp3", 123L))
             assertEquals(1, provider.opens)
             provider.denied = true
@@ -222,7 +244,7 @@ class AndroidLocalMusicTest {
             ShadowContentResolver.registerProviderInternal("media", provider)
             val database = Room.inMemoryDatabaseBuilder(context, MusicDatabase::class.java).setDriver(AndroidSQLiteDriver()).build()
             try {
-                val scanner = AndroidLocalMusicScanner(context, LocalLibraryImporter(database))
+                val scanner = AndroidLocalMusicScanner(context, LocalLibraryImporter(database)) { _, track -> track }
                 shadowOf(context).grantPermissions(scanner.permission)
                 val result = scanner.scan()
                 assertEquals(LocalMusicScanStatus.COMPLETE, result.status)
@@ -238,6 +260,76 @@ class AndroidLocalMusicTest {
             }
         }
 
+    @Test
+    fun scansReapplyFolderFiltersAndReuseUnchangedMetadata() =
+        runBlocking {
+            val context = RuntimeEnvironment.getApplication()
+            val file = File(context.cacheDir, "incremental-fixture.mp3").apply { writeBytes(ByteArray(2048)) }
+            val provider = LocalAudioFixtureProvider(file, listOf(17L, 18L))
+            provider.attachInfo(context, ProviderInfo().apply { authority = "media" })
+            ShadowContentResolver.registerProviderInternal("media", provider)
+            val database = Room.inMemoryDatabaseBuilder(context, MusicDatabase::class.java).setDriver(AndroidSQLiteDriver()).build()
+            Settings.shared.apply {
+                localMusicIncludeFolders = "primary:Music/Albums"
+                localMusicExcludeFolders = "primary:Music/Albums/Drafts"
+                localMusicMinDurationSeconds = 60
+            }
+            try {
+                var reads = 0
+                val scanner =
+                    AndroidLocalMusicScanner(context, LocalLibraryImporter(database)) { _, track ->
+                        reads++
+                        track.copy(replayGainTrackDb = -3.0)
+                    }
+                shadowOf(context).grantPermissions(scanner.permission)
+                provider.rejectedColumns = setOf(MediaStore.Audio.Media.GENRE)
+                assertEquals(1, scanner.scan().imported)
+                assertEquals(1, scanner.scan().found)
+                assertEquals(1, reads)
+                val uri = "content://media/external/audio/media/17"
+                assertEquals(-3.0, database.dao().getSongById(uri)?.song?.replayGainTrackDb)
+                assertNull(database.dao().getSongById("content://media/external/audio/media/18"))
+                assertTrue(provider.queries > 2)
+                Settings.shared.localMusicExcludeFolders = ""
+                assertEquals(2, scanner.scan().found)
+                assertEquals(2, reads)
+                provider.modifiedSeconds++
+                Settings.shared.localMusicExcludeFolders = "primary:Music/Albums/Drafts"
+                scanner.scan()
+                assertEquals(3, reads)
+            } finally {
+                database.close()
+                file.delete()
+            }
+        }
+
+    @Test
+    fun scannerFolderMatchesPickedVolumeAndWholePathSegments() {
+        val primary = AndroidScanFolder("primary", "Music/Albums/2026")
+        val sdCard = AndroidScanFolder("ab12-34cd", "Music/Albums/2026")
+        val sibling = AndroidScanFolder("primary", "Music/Albums Live")
+        val primaryOnly = requireNotNull(androidScanFolder("primary:Music/Albums/"))
+        assertTrue(primaryOnly.contains(primary))
+        assertFalse(primaryOnly.contains(sdCard))
+        assertFalse(primaryOnly.contains(sibling))
+        assertEquals(primaryOnly, androidScanFolder("/storage/emulated/0/Music/Albums/"))
+        assertEquals(primaryOnly, androidScanFolder("/sdcard/Music/Albums"))
+        assertEquals(
+            primaryOnly,
+            androidScanFolder("content://com.android.externalstorage.documents/tree/primary%3AMusic%2FAlbums"),
+        )
+        assertTrue(requireNotNull(androidScanFolder("AB12-34CD:Music")).contains(sdCard))
+        assertTrue(requireNotNull(androidScanFolder("Music/Albums")).contains(sdCard))
+        assertTrue(requireNotNull(androidScanFolder("primary:")).contains(primary))
+    }
+
+    @Test
+    fun decodesUtf8UnsynchronizedLyricsWithoutTheId3Description() {
+        val header = byteArrayOf(3) + "engDescription".toByteArray() + byteArrayOf(0)
+        assertEquals("First\nSecond", decodeUnsynchronizedLyrics(header + "First\nSecond".toByteArray()))
+        assertNull(decodeUnsynchronizedLyrics(byteArrayOf(1, 2, 3)))
+    }
+
     private class LocalAudioFixtureProvider(
         private val file: File,
         private val trackIds: List<Long> = listOf(17L),
@@ -248,6 +340,7 @@ class AndroidLocalMusicTest {
         var opens = 0
         var deletions = 0
         var modifiedSeconds = 1700000000L
+        var rejectedColumns = emptySet<String>()
 
         override fun onCreate(): Boolean = true
 
@@ -261,6 +354,7 @@ class AndroidLocalMusicTest {
             if (denied) throw SecurityException("Fixture permission revoked")
             queries++
             assertEquals("${MediaStore.Audio.Media.IS_MUSIC} != 0", selection)
+            if (projection.orEmpty().any { it in rejectedColumns }) throw IllegalArgumentException("Unsupported projection")
             val values =
                 mapOf<String, Any?>(
                     MediaStore.Audio.Media._ID to 17,
@@ -284,7 +378,14 @@ class AndroidLocalMusicTest {
                 } else {
                     trackIds.forEach { id ->
                         val displayName = if (id == 17L) "Fixture.mp3" else "Other-$id.mp3"
-                        val trackValues = values + mapOf(MediaStore.Audio.Media._ID to id, MediaStore.Audio.Media.DISPLAY_NAME to displayName)
+                        val folder = if (id == 17L) "Music/Albums/" else "Music/Albums/Drafts/"
+                        val trackValues =
+                            values + mapOf(
+                                MediaStore.Audio.Media._ID to id,
+                                MediaStore.Audio.Media.DISPLAY_NAME to displayName,
+                                MediaStore.Audio.Media.RELATIVE_PATH to folder,
+                                MediaStore.Audio.Media.VOLUME_NAME to "external_primary",
+                            )
                         addRow(columns.map { trackValues[it] }.toTypedArray())
                     }
                 }

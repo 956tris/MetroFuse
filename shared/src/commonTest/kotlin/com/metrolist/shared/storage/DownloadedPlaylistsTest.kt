@@ -51,6 +51,52 @@ class DownloadedPlaylistsTest {
     }
 
     @Test
+    fun persistsDistinctKeysForCollectionsWithTheSameProviderId() {
+        val backing = MapSettings()
+        Settings.replaceSharedForTest(Settings(backing))
+        val id = "metrofuse:fixture:common-id"
+        DownloadedPlaylists.track(id)
+        DownloadedPlaylists.track("album:$id")
+        DownloadedPlaylists.track("show:$id")
+        DownloadedPlaylists.track("auto:top")
+        DownloadedPlaylists.track("auto:uploaded")
+        DownloadedPlaylists.track("auto:downloaded")
+        DownloadedPlaylists.track("playlist:album:ignored")
+
+        Settings.replaceSharedForTest(Settings(backing))
+        assertEquals(
+            setOf("playlist:$id", "album:$id", "podcast:$id", "auto:top", "auto:uploaded"),
+            DownloadedPlaylists.ids(),
+        )
+        assertTrue(DownloadedPlaylists.contains(id))
+        assertTrue(DownloadedPlaylists.contains("show:$id"))
+        DownloadedPlaylists.stop("playlist:$id")
+        assertFalse(DownloadedPlaylists.contains(id))
+        assertTrue(DownloadedPlaylists.contains("album:$id"))
+        assertTrue(DownloadedPlaylists.contains("podcast:$id"))
+    }
+
+    @Test
+    fun observesSongsThatBecomeEligibleWithoutChangingTheirIds() =
+        runTest {
+            val unavailable = song("track").copy(isUnavailable = true)
+            val members = MutableStateFlow(listOf(unavailable))
+            val enqueued = mutableListOf<List<String>>()
+            val job =
+                backgroundScope.launch {
+                    observeDownloadedPlaylists(MutableStateFlow(setOf("LPlocal")), { members }) { _, songs ->
+                        enqueued += songs.map(SongItem::id)
+                    }
+                }
+            runCurrent()
+            assertEquals(listOf(emptyList<String>()), enqueued)
+            members.value = listOf(unavailable.copy(isUnavailable = false))
+            runCurrent()
+            assertEquals(listOf(emptyList(), listOf("track")), enqueued)
+            job.cancelAndJoin()
+        }
+
+    @Test
     fun corruptedIntentCanBeReplacedByANewDownload() {
         Settings.replaceSharedForTest(Settings(MapSettings()))
         Settings.shared.keepDownloadedPlaylistsJson = "invalid"

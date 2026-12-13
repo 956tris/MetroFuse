@@ -43,7 +43,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.stringResource
 import java.awt.EventQueue
 import java.awt.Window
+import java.io.File
+import java.net.URLEncoder
 import kotlin.time.Duration.Companion.milliseconds
+
+// The tray library decodes the supplied value once before parsing it as a URI.
+internal fun nativeTrayIconArgument(path: String): String =
+    URLEncoder.encode(File(path).toURI().toASCIIString(), Charsets.UTF_8)
 
 object ComposeTrayManager {
     private var windowState: WindowState? = null
@@ -153,7 +159,10 @@ object ComposeTrayManager {
 
         val isMacDarkMenu = if (OsUtil.isMac) rememberMacOsMenuBarIsDark() else true
 
-        val (iconPath, windowsIconPath) = remember(isMacDarkMenu) { resolveTrayIconPaths(isMacDarkMenu) }
+        val (iconPath, windowsIconPath) = remember(isMacDarkMenu) {
+            val (png, ico) = resolveTrayIconPaths(isMacDarkMenu)
+            nativeTrayIconArgument(png) to nativeTrayIconArgument(ico)
+        }
 
         val strUnknownTitle = stringResource(Res.string.tray_unknown_title)
         val strUnknown = stringResource(Res.string.tray_unknown)

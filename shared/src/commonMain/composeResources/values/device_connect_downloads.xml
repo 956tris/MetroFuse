@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_connect_download_sharing">Share downloads</string>
+    <string name="device_connect_download_share_with">Share download list with %1$s</string>
+    <string name="device_connect_download_share_confirm">Send the list of downloaded catalog tracks to this paired device? The paired device can choose to download them separately.</string>
+    <string name="device_connect_download_offer_title">Download list from %1$s</string>
+    <plurals name="device_connect_download_offer_count">
+        <item quantity="one">%1$d track</item>
+        <item quantity="other">%1$d tracks</item>
+    </plurals>
+    <string name="device_connect_download_offer_accept">Download tracks</string>
+    <string name="device_connect_download_offer_confirm">Queue these tracks for download on this device?</string>
+    <string name="device_connect_download_offer_dismiss">Dismiss download list</string>
+    <string name="device_connect_download_offer_sent">Download list sent</string>
+    <string name="device_connect_download_offer_empty">There are no downloaded catalog tracks to share.</string>
+    <string name="device_connect_download_offer_too_large">This download list is too large to share.</string>
+    <string name="device_connect_download_offer_unavailable">The download list is unavailable. Check the paired connection and try again.</string>
+    <string name="device_connect_download_offer_accepted">Download request submitted</string>
+</resources>

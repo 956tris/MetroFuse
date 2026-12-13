@@ -73,6 +73,7 @@ import dev.metrofuse.runtime.CredentialStore
 import dev.metrofuse.runtime.ExternalPluginProvider
 import dev.metrofuse.runtime.MetadataMapping
 import dev.metrofuse.runtime.PluginFailure
+import dev.metrofuse.runtime.PluginStatus
 import dev.metrofuse.runtime.Runtime
 import dev.metrofuse.runtime.UiFrontendSelectionHost
 import dev.metrofuse.runtime.UiLyricsHost
@@ -147,6 +148,7 @@ object MetroFuseHost : PluginServices {
         song: SongItem,
         maxHeight: Int?,
     ): PlaybackResource? {
+        if (Settings.shared.offlineMode) return null
         val current = engine ?: return null
         val selected = current.musicVideoCanvasService() ?: return null
         val owner = selected.owner
@@ -164,7 +166,7 @@ object MetroFuseHost : PluginServices {
                         },
                     )
                 } ?: return null
-            if (engine !== current ||
+            if (Settings.shared.offlineMode || engine !== current ||
                 current.logins.states.value[owner]
                     ?.account != account ||
                 current.plugins.value.none { it.manifest.id == owner && it.state == "Enabled" } ||
@@ -187,6 +189,7 @@ object MetroFuseHost : PluginServices {
         durationMs: Long?,
         album: String?,
     ): String? {
+        if (Settings.shared.offlineMode) return null
         val current = engine ?: return null
         val selected = current.spotifyCanvasService() ?: return null
         val account =
@@ -199,7 +202,7 @@ object MetroFuseHost : PluginServices {
                 withTimeoutOrNull(15_000) {
                     selected.value.call(buildJsonObject { put("track", Json.encodeToJsonElement(track)) })
                 } ?: return null
-            if (current.logins.states.value[selected.owner]
+            if (Settings.shared.offlineMode || current.logins.states.value[selected.owner]
                     ?.account != account ||
                 current.spotifyCanvasService()?.value !== selected.value
             ) {
@@ -554,6 +557,8 @@ object MetroFuseHost : PluginServices {
                 credentialStore = credentialStore,
                 onPluginFailure = onPluginFailure,
                 externalPluginProvider = externalPluginProvider,
+                isOffline = { Settings.shared.offlineMode },
+                offlineChanges = snapshotFlow { Settings.shared.offlineMode },
             ).also {
                 it.registerHostAdminServices(platform)
                 it.setForeground(appForeground)
@@ -568,17 +573,25 @@ object MetroFuseHost : PluginServices {
                     }
             }
         }
+        fun publishFrontends(plugins: List<PluginStatus>) {
+            PluginServicesStore.frontends.value = pluginHomeSources(plugins).map { MusicFrontend(it.owner, it.title, it.icon) }
+        }
         scope.launch {
             ready.await()
-            combine(runtime.plugins, snapshotFlow { Settings.shared.musicFrontendOwner }) { plugins, _ ->
-                pluginHomeSources(plugins).map { MusicFrontend(it.owner, it.title, it.icon) }
-            }.collect { frontends ->
-                PluginServicesStore.frontends.value = frontends
-                val selection =
-                    Settings.shared.musicFrontendOwner
-                        .toHomeSelection()
-                        .available(frontends)
-                if (Settings.shared.musicFrontendOwner != selection.persisted) Settings.shared.musicFrontendOwner = selection.persisted
+            combine(runtime.plugins, snapshotFlow { Settings.shared.musicFrontendOwner }) { plugins, configured ->
+                plugins to configured
+            }.collect { (plugins, configured) ->
+                publishFrontends(plugins)
+                // An empty startup snapshot or a temporarily missing provider must
+                // never rewrite the user's saved Home and Library source (#107).
+                val selection = configured.toHomeSelection()
+                val disabled = selection is HomeSelection.Plugin && plugins.any {
+                    it.manifest.id == selection.pluginId && (it.phase.name == "DISABLED" || it.phase.name == "UNLOADED")
+                }
+                val canonical = if (disabled) HomeSelection.Offline.persisted else selection.persisted
+                if (configured != canonical && Settings.shared.musicFrontendOwner == configured) {
+                    Settings.shared.musicFrontendOwner = canonical
+                }
             }
         }
         scope.launch {
@@ -642,11 +655,12 @@ object MetroFuseHost : PluginServices {
                     Settings.shared.contentLanguage to Settings.shared.contentCountry
                 },
             ) { owner, _ -> owner }
-                .collect { owner -> if (owner.isNotEmpty()) refreshHome(owner) }
+                .collect { owner -> if (owner.isNotEmpty()) refreshHome(owner, force = true) }
         }
         scope.launch {
             try {
                 runtime.initialize()
+                publishFrontends(runtime.plugins.value)
                 ready.complete(Unit)
             } catch (error: CancellationException) {
                 ready.cancel(error)
@@ -685,7 +699,9 @@ object MetroFuseHost : PluginServices {
     ) {
         val scope = hostScope ?: return
         scope.launch {
+            if (Settings.shared.offlineMode) return@launch
             ready.await()
+            if (owner != effectiveMusicFrontendOwner()) return@launch
             val locale = Locale.getDefault()
             val language = Settings.shared.contentLanguage.takeUnless { it == "SYSTEM" } ?: locale.language
             val country = Settings.shared.contentCountry.takeUnless { it == "SYSTEM" } ?: locale.country
@@ -873,6 +889,7 @@ object MetroFuseHost : PluginServices {
         refresh: Boolean,
         excludedProviders: Set<String>,
     ): PlaybackResource? {
+        if (Settings.shared.offlineMode) return null
         ready.await()
         if (effectiveMusicFrontendOwner().isEmpty()) return null
         song?.let(::remember)
@@ -956,6 +973,7 @@ object MetroFuseHost : PluginServices {
         artist: String,
         durationMs: Long?,
     ): LyricsWithProvider? {
+        if (Settings.shared.offlineMode) return null
         ready.await()
         if (effectiveMusicFrontendOwner().isEmpty()) return null
         val result =
@@ -964,6 +982,7 @@ object MetroFuseHost : PluginServices {
     }
 
     override suspend fun search(query: String): List<YTItem> {
+        if (Settings.shared.offlineMode) return emptyList()
         ready.await()
         val owner = effectiveMusicFrontendOwner().takeIf { it.isNotEmpty() } ?: return emptyList()
         val result = runtime.pipelines.search(SearchRequest(query), allowedOwners = setOf(owner))
@@ -977,6 +996,7 @@ object MetroFuseHost : PluginServices {
     }
 
     override suspend fun startRadioQueue(id: String): RadioQueuePage? {
+        if (Settings.shared.offlineMode) return null
         ready.await()
         val owner = effectiveMusicFrontendOwner().takeIf(String::isNotEmpty) ?: return null
         val result = runtime.pipelines.recommendations(identities[id] ?: trackIdentity(id), setOf(owner)) ?: return null
@@ -985,6 +1005,7 @@ object MetroFuseHost : PluginServices {
     }
 
     override suspend fun continueRadioQueue(continuation: String): RadioQueuePage? {
+        if (Settings.shared.offlineMode) return null
         ready.await()
         val owner = effectiveMusicFrontendOwner().takeIf(String::isNotEmpty) ?: return null
         val result = runtime.pipelines.continueRecommendations(continuation, setOf(owner)) ?: return null
@@ -1272,6 +1293,7 @@ object MetroFuseHost : PluginServices {
     override val hasLyricsProviders: Boolean get() = engine?.registry?.lyricsProviders()?.isNotEmpty() == true
 
     override suspend fun metadata(id: String): SongItem? {
+        if (Settings.shared.offlineMode) return null
         ready.await()
         if (effectiveMusicFrontendOwner().isEmpty()) return null
         val song = songs[id] ?: return null

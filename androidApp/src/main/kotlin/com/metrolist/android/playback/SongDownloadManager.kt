@@ -23,11 +23,18 @@ import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.sabr.SabrProtocolException
 import com.metrolist.shared.db.MusicDatabase
+import com.metrolist.shared.db.entities.DownloadQueueEntity
+import com.metrolist.shared.model.LyricsProvider
+import com.metrolist.shared.repository.LyricsRepository
+import com.metrolist.shared.storage.DownloadLyricsEnricher
+import org.koin.mp.KoinPlatform
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.storage.prefetchDownloadLyrics
 import com.metrolist.shared.playback.IncompleteAudioDownloadException
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.storage.DownloadedPlaylists
+import com.metrolist.shared.storage.smartMixSongs
 import com.metrolist.shared.storage.trackedDownloadPlaylistId
 import com.metrolist.shared.youtube.extraction.models.toContentHints
 import com.metrolist.shared.youtube.playback.PlaybackResource
@@ -56,17 +63,34 @@ class SongDownloadManager(
 ) {
     private val activeDownloads = ConcurrentHashMap<String, DownloadTask>()
     private val queueLock = Any()
+    internal val drainMutex = kotlinx.coroutines.sync.Mutex()
     private var cancellationRevision = 0L
     private val json = Json { ignoreUnknownKeys = true }
 
     private val requestState = MutableStateFlow<List<DownloadRequest>>(emptyList())
     internal val requests = requestState.asStateFlow()
-    private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
-    private val persistence =
-        DownloadQueuePersistence(workerScope) { requests ->
-            Settings.shared.downloadQueueJson = if (requests.isEmpty()) "" else json.encodeToString(requests)
-        }
-
+    private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var persisted = emptyMap<String, IndexedValue<DownloadRequest>>()
+    private val persistence = DownloadQueuePersistence(workerScope, ::persistQueue)
+    private val lyrics by lazy {
+        DownloadLyricsEnricher(
+            scope = workerScope,
+            cachedIds = { database.dao().cachedLyricsIds(it).toSet() },
+            isDownloaded = { audioCacheManager.isDownloaded(it) },
+            fetch = { song ->
+                if (!Settings.shared.offlineMode) {
+                    val repository = KoinPlatform.getKoinOrNull()?.getOrNull<LyricsRepository>()
+                    repository?.prefetchDownloadLyrics(
+                        song,
+                        LyricsProvider.preferredProvidersForFetch(
+                            LyricsProvider.parseUserOrderFromStoredCsv(Settings.shared.lyricsProviderOrder),
+                            LyricsProvider.parseEnabledFromStoredCsv(Settings.shared.lyricsEnabledProviders),
+                        ),
+                    )
+                }
+            },
+        )
+    }
     private val queueRestored = workerScope.async { requestState.value = restoreQueue() }
 
     internal suspend fun flushQueue() {
@@ -80,6 +104,18 @@ class SongDownloadManager(
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
+    internal fun moveQueued(songId: String, beforeId: String?) {
+        synchronized(queueLock) {
+            val rows = readQueue().toMutableList()
+            val moving = rows.firstOrNull { it.song.id == songId && it.state == DownloadQueueState.QUEUED } ?: return
+            if (beforeId == songId) return
+            rows.remove(moving)
+            val index = rows.indexOfFirst { it.song.id == beforeId }
+            rows.add(if (index < 0) rows.size else index, moving)
+            writeQueue(rows)
+        }
+    }
+
     fun pauseAll() = pause(null)
 
     fun pause(songId: String?) =
@@ -91,6 +127,20 @@ class SongDownloadManager(
             }
             showAggregateNotification(force = true)
         }
+
+    internal fun deferTransfers() {
+        if (!Settings.shared.downloadAutoResume) {
+            onServiceUnavailable()
+            return
+        }
+        synchronized(queueLock) {
+            activeDownloads.values.forEach { it.control.cancel() }
+            writeQueue(readQueue().map {
+                if (it.state == DownloadQueueState.RUNNING) it.copy(state = DownloadQueueState.QUEUED) else it
+            })
+        }
+        if (!Settings.shared.offlineMode) scheduleDownloadRecovery(context)
+    }
 
     internal fun onServiceUnavailable() {
         synchronized(queueLock) {
@@ -120,6 +170,8 @@ class SongDownloadManager(
                 writeQueue(cancelDownloadQueue(readQueue(), song))
                 activeDownloads[song.id]?.control?.cancel()
             }
+            lyrics.cancel(setOf(song.id))
+            if (!activeDownloads.containsKey(song.id)) audioCacheManager.discardPartial(song.id)
             showAggregateNotification(force = true)
         }
 
@@ -140,7 +192,7 @@ class SongDownloadManager(
 
     suspend fun download(song: SongItem): Boolean =
         withContext(Dispatchers.IO) {
-            if (song.id.isBlank() || audioCacheManager.isDownloaded(song.id)) return@withContext false
+            if (song.isLocal || song.isUnavailable || song.id.isBlank() || audioCacheManager.isDownloaded(song.id)) return@withContext false
             val added = enqueue(listOf(song))
             persistence.flush()
             if (added == 0) return@withContext false
@@ -152,7 +204,7 @@ class SongDownloadManager(
             val downloadedIds = audioCacheManager.downloadedIds(songs.map { it.id })
             val validSongs =
                 songs
-                    .filter { it.id.isNotBlank() }
+                    .filter { !it.isLocal && !it.isUnavailable && it.id.isNotBlank() }
                     .distinctBy { it.id }
                     .filterNot { it.id in downloadedIds }
             val added = enqueue(validSongs)
@@ -208,7 +260,7 @@ class SongDownloadManager(
         synchronized(queueLock) {
             writeQueue(
                 readQueue().map {
-                    if (it.state == DownloadQueueState.RUNNING) {
+                    if (it.state == DownloadQueueState.RUNNING && !activeDownloads.containsKey(it.song.id)) {
                         it.copy(state = DownloadQueueState.QUEUED, updatedAt = System.currentTimeMillis())
                     } else {
                         it
@@ -231,7 +283,7 @@ class SongDownloadManager(
             val (request, task) =
                 synchronized(queueLock) {
                     val next =
-                        readQueue().filter { it.state == DownloadQueueState.QUEUED }.minByOrNull { it.enqueuedAt }
+                        readQueue().firstOrNull { it.state == DownloadQueueState.QUEUED && !activeDownloads.containsKey(it.song.id) }
                             ?: return@withContext false
                     val task = DownloadTask(next.song.id, AudioDownloadControl())
                     if (activeDownloads.putIfAbsent(next.song.id, task) != null) return@withContext false
@@ -262,6 +314,7 @@ class SongDownloadManager(
                     resolve = { refresh -> resolve(song, refresh) },
                     isCancelled = { task.control.isCancelled },
                 ) { resource ->
+                    updateRequest(song.id) { it.copy(codec = resource.codecs ?: resource.mimeType) }
                     audioCacheManager.downloadSong(
                         song = song,
                         resource = resource,
@@ -285,9 +338,19 @@ class SongDownloadManager(
                         }
                     }
                 }
+                if (!task.control.isCancelled) lyrics.enqueue(song)
                 showAggregateNotification(force = true)
             } catch (e: Exception) {
-                if (e is CancellationException) throw e
+                if (e is CancellationException) {
+                    synchronized(queueLock) {
+                        if (!task.control.isCancelled) updateRequestLocked(song.id) { it.copy(state = DownloadQueueState.QUEUED) }
+                    }
+                    throw e
+                }
+                if (!task.control.isCancelled && Settings.shared.downloadAutoResume && downloadWorkers(context) == 0) {
+                    deferTransfers()
+                    return@withContext false
+                }
                 synchronized(queueLock) {
                     if (!task.control.isCancelled) {
                         updateRequestLocked(song.id) {
@@ -314,7 +377,13 @@ class SongDownloadManager(
                     }
                 if (removeCancelledDownload) {
                     try {
-                        withContext(NonCancellable) { audioCacheManager.removeDownload(song.id) }
+                        withContext(NonCancellable) {
+                            val cancelled = queuedRequests().any { it.song.id == song.id && it.state == DownloadQueueState.CANCELLED }
+                            if (cancelled) {
+                                audioCacheManager.discardPartial(song.id)
+                                audioCacheManager.removeDownload(song.id)
+                            }
+                        }
                     } finally {
                         synchronized(queueLock) { activeDownloads.remove(song.id, task) }
                     }
@@ -346,10 +415,12 @@ class SongDownloadManager(
             queueRestored.await()
             synchronized(queueLock) {
                 cancellationRevision++
-                // shortcut: Cancelled IDs stay durable; prune them if queue storage grows too large.
                 writeQueue(cancelDownloadQueue(readQueue()))
                 activeDownloads.values.forEach { it.control.cancel() }
             }
+            val cancelled = queuedRequests().filter { it.state == DownloadQueueState.CANCELLED }.map { it.song.id }.toSet()
+            lyrics.cancel(cancelled)
+            cancelled.filterNot { activeDownloads.containsKey(it) }.forEach { audioCacheManager.discardPartial(it) }
         }
 
     private suspend fun enqueue(
@@ -411,16 +482,56 @@ class SongDownloadManager(
         if (updated !== queue) writeQueue(updated)
     }
 
-    private fun restoreQueue(): List<DownloadRequest> =
-        try {
-            Settings.shared.downloadQueueJson
-                .takeIf { it.isNotBlank() }
-                ?.let { json.decodeFromString<List<DownloadRequest>>(it) }
-                .orEmpty()
-        } catch (e: Exception) {
-            Timber.tag(TAG).w(e, "failed to read durable download queue")
-            emptyList()
+    private suspend fun restoreQueue(): List<DownloadRequest> {
+        val legacy = Settings.shared.downloadQueueJson
+        val rows = database.dao().downloadQueue()
+        val restored = rows.map { row ->
+            DownloadRequest(
+                json.decodeFromString<SongItem>(row.songJson), DownloadQueueState.valueOf(row.state),
+                row.enqueuedAt, row.updatedAt, row.downloadedBytes, row.totalBytes, row.attemptCount, row.lastError,
+            )
         }
+        persisted = restored.withIndex().associateBy { it.value.song.id }
+        val imported = if (legacy.isBlank()) emptyList() else try {
+            json.decodeFromString<List<DownloadRequest>>(legacy)
+        } catch (e: IllegalArgumentException) {
+            Timber.tag(TAG).w("Could not import the previous download queue")
+            return restored
+        }
+        // A crash after the transaction but before preference cleanup is safe:
+        // committed rows take precedence over the legacy payload.
+        val requests = (restored + imported).distinctBy { it.song.id }.map {
+            if (it.state == DownloadQueueState.RUNNING) it.copy(state = DownloadQueueState.QUEUED) else it
+        }
+        val retained = pruneFinished(requests)
+        persistQueue(retained)
+        if (legacy.isNotBlank()) Settings.shared.downloadQueueJson = ""
+        return retained
+    }
+
+    private fun pruneFinished(requests: List<DownloadRequest>): List<DownloadRequest> {
+        val expiry = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
+        val tracked = readTrackedPlaylistIds().isNotEmpty()
+        return requests.filterNot {
+            it.updatedAt < expiry && (it.state == DownloadQueueState.COMPLETED ||
+                (it.state == DownloadQueueState.CANCELLED && !tracked))
+        }
+    }
+
+    private suspend fun persistQueue(requests: List<DownloadRequest>) {
+        val indexed = requests.withIndex().associateBy { it.value.song.id }
+        val changes = indexed.mapNotNull { (id, item) ->
+            if (persisted[id] == item) return@mapNotNull null
+            val request = item.value
+            DownloadQueueEntity(
+                id, item.index, json.encodeToString(request.song), request.state.name,
+                request.enqueuedAt, request.updatedAt, request.downloadedBytes, request.totalBytes,
+                request.attemptCount, request.lastError,
+            )
+        }
+        database.dao().persistDownloads(changes, (persisted.keys - indexed.keys).toList())
+        persisted = indexed
+    }
 
     private fun writeQueue(requests: List<DownloadRequest>) {
         requestState.value = requests
@@ -433,13 +544,31 @@ class SongDownloadManager(
         }
     }
 
+    internal suspend fun refreshMix() {
+        val budget = Settings.shared.smartMixGb * 1024L * 1024L * 1024L
+        audioCacheManager.trimMix(budget)
+        if (budget <= 0 || Settings.shared.maxSongCacheSize == 0) return
+        val existing = audioCacheManager.cachedSongIds()
+        for (song in database.smartMixSongs().filterNot { it.id in existing }.take(12)) {
+            if (downloadWorkers(context) == 0 || Settings.shared.smartMixGb == 0) return
+            try {
+                resolvePlaybackResource(song, false)?.let { audioCacheManager.addMixSong(song, it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag(TAG).w("Skipped unavailable smart mix track")
+            }
+        }
+    }
+
     private suspend fun resolvePlaybackResource(
         song: SongItem,
         refresh: Boolean,
     ): PlaybackResource? {
         val resolver = GlobalYouTubeRepository.streamResolver ?: return null
         val hints = song.toContentHints().forAudioDownload(preferSabr = refresh)
-        val quality = playbackAudioQuality()
+        val quality = com.metrolist.innertubex.extraction.AudioQuality.entries
+            .firstOrNull { it.name == Settings.shared.downloadAudioQuality } ?: com.metrolist.innertubex.extraction.AudioQuality.AUTO
         return resolver.resolveRemote(song.id, hints, quality, sourceSong = song, refresh = refresh)
     }
 
@@ -643,7 +772,7 @@ internal fun cancelDownloadQueue(
             if ((song == null && it.state != DownloadQueueState.COMPLETED) ||
                 it.song.id == song?.id
             ) {
-                it.copy(state = DownloadQueueState.CANCELLED)
+                it.copy(state = DownloadQueueState.CANCELLED, updatedAt = System.currentTimeMillis())
             } else {
                 it
             }
@@ -676,8 +805,6 @@ internal fun changeDownloadQueueState(
             request.copy(
                 state = target,
                 updatedAt = System.currentTimeMillis(),
-                downloadedBytes = if (target == DownloadQueueState.QUEUED) 0L else request.downloadedBytes,
-                totalBytes = if (target == DownloadQueueState.QUEUED) null else request.totalBytes,
             )
         } else {
             request
@@ -693,8 +820,6 @@ internal fun retryDownloadQueue(
             request.copy(
                 state = DownloadQueueState.QUEUED,
                 updatedAt = System.currentTimeMillis(),
-                downloadedBytes = 0L,
-                totalBytes = null,
                 lastError = null,
             )
         } else {
@@ -734,7 +859,7 @@ internal fun mergeDownloadQueue(
     val requests = queue.toMutableList()
     val indexes = mutableMapOf<String, Int>()
     requests.forEachIndexed { index, request -> indexes.putIfAbsent(request.song.id, index) }
-    songs.filterNot { it.isUnavailable }.forEach { song ->
+    songs.filterNot { it.isLocal || it.isUnavailable || it.id.isBlank() }.forEach { song ->
         val index = indexes[song.id]
         val request = DownloadRequest(song = song, enqueuedAt = enqueuedAt)
         if (index == null) {
@@ -757,6 +882,7 @@ internal data class DownloadRequest(
     val totalBytes: Long? = null,
     val attemptCount: Int = 0,
     val lastError: String? = null,
+    val codec: String? = null,
 )
 
 @Serializable

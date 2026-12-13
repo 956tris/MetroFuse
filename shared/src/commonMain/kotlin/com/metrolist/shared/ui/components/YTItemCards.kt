@@ -39,9 +39,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.carousel.CarouselItemDrawInfo
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -273,7 +275,10 @@ fun SongListItem(
     val subtitleColor = colors.subtitle
     val linkColor = colors.link
     val artworkShape = animatedCurrentSongArtworkShape(isCurrent, RoundedCornerShape(4.dp))
-    val artworkRotation by rememberCurrentSongArtworkRotation(isCurrent, isPlaying)
+    val artworkRotation = rememberCurrentSongArtworkRotation(isCurrent, isPlaying)
+    val hasRotation by remember(artworkRotation) {
+        derivedStateOf(structuralEqualityPolicy()) { artworkRotation.value != 0f }
+    }
     val numberedArtwork = index != null && !showThumbnail && leadingContent == null
     Row(
         modifier =
@@ -329,19 +334,19 @@ fun SongListItem(
             val slotModifier =
                 Modifier
                     .squareArtworkSlot(if (numberedArtwork) 36.dp else 48.dp, if (isCurrent) 1f else song.previewAspectRatio)
-                    .then(if (artworkRotation != 0f) Modifier.graphicsLayer { rotationZ = artworkRotation } else Modifier)
+                    .then(if (hasRotation) Modifier.graphicsLayer { rotationZ = artworkRotation.value } else Modifier)
                     .clip(artworkShape)
                     .background(MaterialTheme.colorScheme.secondaryContainer)
             Box(
                 modifier = slotModifier,
                 contentAlignment = Alignment.Center,
             ) {
-                if (artworkRotation != 0f) {
+                if (hasRotation) {
                     Box(
                         modifier =
                             Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { rotationZ = -artworkRotation },
+                                .graphicsLayer { rotationZ = -artworkRotation.value },
                         contentAlignment = Alignment.Center,
                     ) {
                         AsyncImage(
@@ -818,14 +823,17 @@ fun YTListItem(
                 currentSong,
                 if (item is ArtistItem) artistArtworkShape(item.id) else RoundedCornerShape(4.dp),
             )
-        val artworkRotation by rememberCurrentSongArtworkRotation(currentSong, isPlaying)
+        val artworkRotation = rememberCurrentSongArtworkRotation(currentSong, isPlaying)
+        val hasRotation by remember(artworkRotation) {
+            derivedStateOf(structuralEqualityPolicy()) { artworkRotation.value != 0f }
+        }
 
         Box(
             modifier =
                 Modifier
                     .then(pageArtwork?.modifier(4.dp) ?: Modifier)
                     .squareArtworkSlot(48.dp, if (currentSong) 1f else item.thumbnailAspectRatio)
-                    .then(if (artworkRotation != 0f) Modifier.graphicsLayer { rotationZ = artworkRotation } else Modifier)
+                    .then(if (hasRotation) Modifier.graphicsLayer { rotationZ = artworkRotation.value } else Modifier)
                     .clip(shape)
                     .background(MaterialTheme.colorScheme.secondaryContainer),
             contentAlignment = Alignment.Center,
@@ -848,12 +856,12 @@ fun YTListItem(
                     )
                 }
             }
-            if (artworkRotation != 0f) {
+            if (hasRotation) {
                 Box(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .graphicsLayer { rotationZ = -artworkRotation },
+                            .graphicsLayer { rotationZ = -artworkRotation.value },
                     contentAlignment = Alignment.Center,
                 ) {
                     artworkContent()

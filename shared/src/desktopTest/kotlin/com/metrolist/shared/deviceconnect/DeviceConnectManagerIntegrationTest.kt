@@ -36,12 +36,77 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TestTimeSource
 import com.russhwolf.settings.Settings as KmpSettings
 
 class DeviceConnectManagerIntegrationTest {
+    @Test
+    fun downloadManifestsRequirePairingAndExplicitSingleUseAcceptance() =
+        runBlocking {
+            val left = manager(Settings(MapSettings()), ::anonymousIdentity, LEFT_INFO, downloadManifestsEnabled = true)
+            val right = manager(Settings(MapSettings()), ::anonymousIdentity, RIGHT_INFO, downloadManifestsEnabled = true)
+            val track =
+                SongItem(
+                    id = "abcdefghijk",
+                    title = "Catalog track",
+                    thumbnail = "file:///private/cover.png",
+                    artists = emptyList(),
+                    album = null,
+                    endpointParams = "private-endpoint",
+                    libraryAddToken = "private-token",
+                )
+            try {
+                val link = connect(left, right)
+                val leftRequest = left.awaitPairingRequest(RIGHT_ID, requiresApproval = true)
+                val rightRequest = right.awaitPairingRequest(LEFT_ID, requiresApproval = true)
+                assertEquals(DeviceDownloadManifestSendResult.UNAVAILABLE, left.sendDownloadManifest(RIGHT_ID, listOf(track)))
+                assertTrue(right.state.value.downloadOffers.isEmpty())
+                left.approvePairing(leftRequest.requestId)
+                right.approvePairing(rightRequest.requestId)
+                left.awaitState { RIGHT_ID in it.downloadManifestPeerIds }
+                right.awaitState { LEFT_ID in it.downloadManifestPeerIds }
+                val master = List(280) { index -> track.copy(id = "g%010d".format(index), title = "A".repeat(120)) }
+                val songs = listOf(track, track, track.copy(id = "file:///private/audio.mp3", isLocal = true)) + master
+                assertEquals(DeviceDownloadManifestSendResult.SENT, left.sendDownloadManifest(RIGHT_ID, songs))
+                val offer = right.awaitState { it.downloadOffers.isNotEmpty() }.downloadOffers.single()
+                assertEquals(281, offer.trackCount)
+                val frames = link.sentFrames.filter { it.type == DcMessageTypes.DOWNLOAD_MANIFEST }
+                assertTrue(frames.size > 1 && frames.all { it.encrypted })
+                val accepted = requireNotNull(right.acceptDownloadOffer(offer.id))
+                assertEquals(listOf(track.id) + master.map { it.id }, accepted.map { it.id })
+                assertTrue(accepted.all { it.thumbnail == null && it.endpointParams == null && it.libraryAddToken == null })
+                assertNull(right.acceptDownloadOffer(offer.id))
+                assertTrue(right.state.value.downloadOffers.isEmpty())
+
+                assertEquals(DeviceDownloadManifestSendResult.SENT, left.sendDownloadManifest(RIGHT_ID, listOf(track)))
+                val second = right.awaitState { it.downloadOffers.isNotEmpty() }.downloadOffers.single()
+                left.disable()
+                right.awaitState { it.downloadOffers.isEmpty() && LEFT_ID !in it.downloadManifestPeerIds }
+                assertNull(right.acceptDownloadOffer(second.id))
+            } finally {
+                release(left, right)
+            }
+        }
+
+    @Test
+    fun downloadManifestCapabilityIsOptionalAndOlderPeerRemainsConnected() =
+        runBlocking {
+            val left = manager(Settings(MapSettings()), ::anonymousIdentity, LEFT_INFO, downloadManifestsEnabled = true)
+            val right = manager(Settings(MapSettings()), ::anonymousIdentity, RIGHT_INFO)
+            try {
+                pairAndAwaitPlaybackLink(left, right)
+                val track = SongItem("abcdefghijk", "Catalog track", null, emptyList(), null)
+                assertEquals(DeviceDownloadManifestSendResult.UNAVAILABLE, left.sendDownloadManifest(RIGHT_ID, listOf(track)))
+                assertTrue(right.state.value.downloadOffers.isEmpty())
+                assertTrue(right.isConnectedTo(LEFT_ID))
+            } finally {
+                release(left, right)
+            }
+        }
+
     @Test
     fun pitchSyncUsesAuthenticatedCapabilityAndSurvivesTransfer() =
         runBlocking {
@@ -1667,6 +1732,7 @@ private fun manager(
     supportsPlaybackClock: Boolean = true,
     supportsPlaybackPitch: Boolean = true,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    downloadManifestsEnabled: Boolean = false,
 ): DeviceConnectManager =
     DeviceConnectManager(
         settings = settings,
@@ -1676,6 +1742,7 @@ private fun manager(
         supportsPlaybackClock = supportsPlaybackClock,
         supportsPlaybackPitch = supportsPlaybackPitch,
         dispatcher = dispatcher,
+        downloadManifestsEnabled = downloadManifestsEnabled,
     )
 
 private suspend fun connect(

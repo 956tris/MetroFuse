@@ -53,7 +53,14 @@ actual class DeviceDiscoveryController actual constructor(
         val addresses = deviceConnectLanAddresses()
         Logger.i(LOG_TAG, "mDNS LAN addresses: ${addresses.map { it.hostAddress }}")
         addresses.forEach { address ->
-            runCatching { JmDNS.create(address, "Metrolist") }
+            // JmDNS calls getHostName() even with a supplied service name. A numeric
+            // host prevents blocking reverse DNS on LANs without PTR records.
+            val local = if (address is Inet6Address) {
+                Inet6Address.getByAddress(address.hostAddress, address.address, address.scopeId)
+            } else {
+                java.net.InetAddress.getByAddress(address.hostAddress, address.address)
+            }
+            runCatching { JmDNS.create(local, "Metrolist") }
                 .onSuccess {
                     instances += it
                     Logger.i(LOG_TAG, "mDNS listening on ${address.hostAddress}")

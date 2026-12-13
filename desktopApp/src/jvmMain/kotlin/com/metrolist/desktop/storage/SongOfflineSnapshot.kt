@@ -14,11 +14,11 @@ internal data class SongOfflineSnapshot(
 internal fun desktopSongOfflineSnapshot(
     downloads: List<DownloadedFile>,
     cachedIds: Set<String>,
-    downloadPath: (String) -> String? = DownloadManager::getLocalAudioPath,
+    downloadPath: ((String) -> String?)? = null,
     cachePath: (String) -> String? = SongCacheManager::getCachedFilePath,
 ): SongOfflineSnapshot =
     SongOfflineSnapshot(
-        downloadedIds = downloads.mapNotNullTo(mutableSetOf()) { it.songId.takeIf { id -> downloadPath(id) != null } },
+        downloadedIds = downloads.mapNotNullTo(mutableSetOf()) { entry -> entry.songId.takeIf { id -> if (downloadPath == null) DownloadManager.verifiedPath(entry) != null else downloadPath(id) != null } },
         cachedIds = cachedIds.filterTo(mutableSetOf()) { cachePath(it) != null },
     )
 
@@ -26,7 +26,7 @@ internal fun desktopSongOfflineAvailability(
     database: MusicDatabase,
     downloads: () -> List<DownloadedFile> = { DownloadManager.downloadedFiles.value },
     cachedIds: () -> Set<String> = { SongCacheManager.cachedSongIds.value },
-    downloadPath: (String) -> String? = DownloadManager::getLocalAudioPath,
+    downloadPath: ((String) -> String?)? = null,
     cachePath: (String) -> String? = SongCacheManager::getCachedFilePath,
 ): OfflineSongAvailability =
     OfflineSongAvailability {
@@ -50,8 +50,9 @@ internal suspend fun restoreDownloadedSongs(
 ) {
     database.withDatabaseTransaction {
         val dao = database.dao()
+        val existing = downloads.map { it.songId }.chunked(900).flatMap { dao.songEntitiesByIds(it) }.mapTo(hashSetOf()) { it.id }
         downloads.forEach { download ->
-            if (dao.getSongById(download.songId) == null) {
+            if (download.songId !in existing) {
                 dao.upsertHistorySong(download.toSongItem())
                 dao.updateDownloadedInfo(download.songId, true, null)
             }

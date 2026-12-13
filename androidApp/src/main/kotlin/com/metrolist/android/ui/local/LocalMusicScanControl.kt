@@ -43,12 +43,14 @@ import com.metrolist.android.local.LocalMusicScanStatus
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.local_music_open_settings
 import com.metrolist.shared.generated.resources.local_music_permission_required
+import com.metrolist.shared.generated.resources.local_music_primary_storage
 import com.metrolist.shared.generated.resources.local_music_scan
 import com.metrolist.shared.generated.resources.local_music_scan_complete
 import com.metrolist.shared.generated.resources.local_music_scan_description
 import com.metrolist.shared.generated.resources.local_music_scan_failed
 import com.metrolist.shared.generated.resources.local_music_scanning
 import com.metrolist.shared.generated.resources.local_music_title
+import com.metrolist.shared.ui.settings.LocalMusicFilterControls
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
@@ -150,10 +152,18 @@ fun LocalMusicScanCard(
     modifier: Modifier = Modifier,
     control: LocalMusicScanControl = rememberLocalMusicScanControl(),
 ) {
+    val primaryStorage = stringResource(Res.string.local_music_primary_storage)
     Card(modifier = modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(Res.string.local_music_title), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(Res.string.local_music_scan_description), style = MaterialTheme.typography.bodyMedium)
+            LocalMusicFilterControls(
+                relativePaths = true,
+                enabled = control.state.status != LocalMusicScanStatus.SCANNING,
+                rememberFolderPicker = { onPicked -> rememberAndroidMusicFolderPicker(control.hasPermission, primaryStorage, onPicked) },
+                onSaved = control.onClick,
+                folderLabel = { deviceMusicFolderLabel(it, primaryStorage) },
+            )
             when (control.state.status) {
                 LocalMusicScanStatus.COMPLETE -> {
                     Text(

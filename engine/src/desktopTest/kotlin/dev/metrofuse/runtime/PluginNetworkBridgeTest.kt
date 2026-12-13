@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +30,7 @@ import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.assertContentEquals
@@ -115,6 +117,46 @@ class PluginNetworkBridgeTest {
                 }
             } finally {
                 network.close()
+                server.stop(0)
+            }
+        }
+
+    @Test
+    fun startupAndServiceHttpRequestsHonorOfflineMode() =
+        runBlocking<Unit> {
+            val requests = AtomicInteger()
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/offline") { exchange ->
+                exchange.use {
+                    requests.incrementAndGet()
+                    it.sendResponseHeaders(204, -1)
+                }
+            }
+            server.start()
+            val offline = MutableStateFlow(true)
+            try {
+                fixture(offline) { runtime ->
+                    val url = "http://127.0.0.1:" + server.address.port + "/offline"
+                    val script =
+                        """
+                        globalThis.plugin={async init(host){
+                          const check=async ()=>{
+                            try { await host.http({url:'$url'}); return {online:true}; }
+                            catch (_) { return {online:false}; }
+                          };
+                          const initial=await check();
+                          host.service('fixture.initial/v1',()=>initial);
+                          host.service('fixture.check/v1',check);
+                        }};
+                        """.trimIndent()
+                    install(runtime, "test.offline", script)
+                    assertEquals(JsonPrimitive(false), runtime.registry.invoke("fixture.initial/v1", JsonObject(emptyMap()))["online"])
+                    assertEquals(0, requests.get())
+                    offline.value = false
+                    assertEquals(JsonPrimitive(true), runtime.registry.invoke("fixture.check/v1", JsonObject(emptyMap()))["online"])
+                    assertEquals(1, requests.get())
+                }
+            } finally {
                 server.stop(0)
             }
         }
@@ -334,10 +376,13 @@ class PluginNetworkBridgeTest {
         output.toByteArray()
     }
 
-    private suspend fun fixture(block: suspend (Runtime) -> Unit) {
+    private suspend fun fixture(
+        offline: MutableStateFlow<Boolean> = MutableStateFlow(false),
+        block: suspend (Runtime) -> Unit,
+    ) {
         val data = Files.createTempDirectory("metrofuse-network-bridge-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val runtime = Runtime(data, "desktop", scope, EngineTestHost())
+        val runtime = Runtime(data, "desktop", scope, EngineTestHost(), isOffline = { offline.value }, offlineChanges = offline)
         try {
             runtime.initialize()
             block(runtime)

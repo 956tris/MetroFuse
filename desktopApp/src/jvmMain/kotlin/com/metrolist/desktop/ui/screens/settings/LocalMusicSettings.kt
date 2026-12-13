@@ -27,6 +27,8 @@ import com.metrolist.desktop.state.app.UiState
 import com.metrolist.desktop.storage.DesktopLocalMusicLibrary
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.local_music_add_folder
+import com.metrolist.shared.generated.resources.local_music_folder_outside_roots
+import com.metrolist.shared.generated.resources.local_music_folder_picker_unavailable
 import com.metrolist.shared.generated.resources.local_music_folders_empty
 import com.metrolist.shared.generated.resources.local_music_remove_folder
 import com.metrolist.shared.generated.resources.local_music_scan
@@ -38,6 +40,7 @@ import com.metrolist.shared.generated.resources.local_music_title
 import com.metrolist.shared.plugins.effectiveMusicFrontendOwner
 import com.metrolist.shared.plugins.musicFrontendOwnerChanges
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.settings.LocalMusicFilterControls
 import com.metrolist.shared.ui.settings.SettingsPageId
 import com.metrolist.shared.ui.settings.StorageSection
 import com.metrolist.shared.ui.settings.StorageSettingRow
@@ -47,15 +50,35 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
+import java.io.File
 
 @Composable
 internal fun LocalMusicSettingsSection() {
     val state by DesktopLocalMusicLibrary.state.collectAsState()
     val scope = rememberCoroutineScope()
     var choosingFolder by remember { mutableStateOf(false) }
-    var folderError by remember { mutableStateOf(false) }
+    var folderError by remember { mutableStateOf<StringResource?>(null) }
     val busy = state.scanning || choosingFolder
+
+    fun pickFolder(selected: suspend (File) -> Unit) {
+        choosingFolder = true
+        folderError = null
+        scope.launch {
+            try {
+                val picked = FileKit.openDirectoryPicker()?.file ?: return@launch
+                val folder = withContext(Dispatchers.IO) { picked.canonicalFile }
+                selected(folder)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                folderError = Res.string.local_music_folder_picker_unavailable
+            } finally {
+                choosingFolder = false
+            }
+        }
+    }
     StorageSection(title = stringResource(Res.string.local_music_title)) {
         StorageSettingRow(
             title = stringResource(Res.string.local_music_add_folder),
@@ -63,20 +86,8 @@ internal fun LocalMusicSettingsSection() {
             isFirst = true,
             enabled = !busy,
             onClick = {
-                choosingFolder = true
-                folderError = false
-                scope.launch {
-                    try {
-                        FileKit.openDirectoryPicker()?.file?.let { folder ->
-                            withContext(Dispatchers.IO) { DesktopLocalMusicLibrary.addFolder(folder) }
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        folderError = true
-                    } finally {
-                        choosingFolder = false
-                    }
+                pickFolder { folder ->
+                    withContext(Dispatchers.IO) { DesktopLocalMusicLibrary.addFolder(folder) }
                 }
             },
             trailingContent = { Icon(MetrolistIcons.Filled.Add, null) },
@@ -92,11 +103,31 @@ internal fun LocalMusicSettingsSection() {
                 },
             )
         }
+        LocalMusicFilterControls(
+            relativePaths = false,
+            enabled = !busy,
+            canBrowseFolders = state.folders.isNotEmpty(),
+            rememberFolderPicker = { onPicked ->
+                {
+                    pickFolder { folder ->
+                        val roots = DesktopLocalMusicLibrary.state.value.folders
+                        if (roots.any { folder.toPath().startsWith(it.toPath()) }) {
+                            onPicked(listOf(folder.path))
+                        } else {
+                            folderError = Res.string.local_music_folder_outside_roots
+                        }
+                    }
+                }
+            },
+            onSaved = { if (DesktopLocalMusicLibrary.state.value.folders.isNotEmpty()) DesktopLocalMusicLibrary.scan() },
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+        )
         StorageSettingRow(
             title = stringResource(if (state.scanning) Res.string.local_music_scanning else Res.string.local_music_scan),
             subtitle =
                 when {
-                    state.failed || folderError -> stringResource(Res.string.local_music_scan_error)
+                    folderError != null -> stringResource(checkNotNull(folderError))
+                    state.failed -> stringResource(Res.string.local_music_scan_error)
                     state.foundTracks != null -> stringResource(Res.string.local_music_scan_result, state.foundTracks!!)
                     state.folders.isEmpty() -> stringResource(Res.string.local_music_folders_empty)
                     else -> null

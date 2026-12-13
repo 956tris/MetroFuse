@@ -24,6 +24,10 @@ import com.metrolist.shared.playback.canReuseCachedAudio
 import com.metrolist.shared.playback.downloadSabrAudio
 import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.storage.MixFile
+import com.metrolist.shared.storage.smartMixEvictions
+import com.metrolist.shared.storage.smartMixSongs
+import kotlinx.coroutines.flow.collectLatest
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.storage.audioCacheBudget
 import com.metrolist.shared.utils.XdgUtils
@@ -78,6 +82,7 @@ data class CachedSongEntry(
     val mimeType: String? = null,
     val codecs: String? = null,
     val lastAccessedAt: Long = cachedAt,
+    val autoMix: Boolean = false,
 ) {
     fun toPlaybackResource(song: SongItem?): PlaybackResource =
         PlaybackResource(
@@ -460,8 +465,8 @@ object SongCacheManager {
     ): File? {
         val size = resource.contentLengthBytes ?: return null
         if (size > budget) return null
-        val pending = cacheFile("$songId.${System.nanoTime()}.tmp")
-        val destination = cacheFile(songId + extension(resource.mimeType, false))
+        val pending = cacheFile("${DownloadManager.fileKey(songId)}.${System.nanoTime()}.tmp")
+        val destination = cacheFile(DownloadManager.fileKey(songId) + extension(resource.mimeType, false))
         try {
             if (reserveCacheBytes(size) < size) return null
             if (!DirectPlaybackCache.copyComplete(resource, pending)) return null
@@ -477,16 +482,17 @@ object SongCacheManager {
         songId: String,
         maxBytes: Long,
         awaitReady: suspend () -> Unit,
+        autoMix: Boolean,
     ): File {
-        val pending = cacheFile("$songId.${System.nanoTime()}.tmp")
-        val destination = cacheFile(songId + extension(resource.mimeType, false))
+        val pending = cacheFile("${DownloadManager.fileKey(songId)}.${System.nanoTime()}.tmp")
+        val destination = cacheFile(DownloadManager.fileKey(songId) + extension(resource.mimeType, false))
         try {
             awaitReady()
             val reservation = resource.contentLengthBytes
             if (reservation != null && (reservation > maxBytes || reserveCacheBytes(reservation) < reservation)) {
                 throw IOException("Audio exceeds cache budget")
             }
-            downloadSabrAudio(resource, pending, maxBytes = maxBytes, awaitReady = awaitReady)
+            downloadSabrAudio(resource, pending, maxBytes = maxBytes, awaitReady = awaitReady, forDownload = autoMix)
             val size = pending.length()
             if (reserveCacheBytes(size, completedTemporaryBytes = size) < size) throw IOException("Audio exceeds cache budget")
             if (!DownloadManager.promoteTempFile(pending, destination, 1024L)) {
@@ -498,9 +504,40 @@ object SongCacheManager {
         }
     }
 
+    private fun trimMix(budget: Long, incoming: Long = 0) {
+        synchronized(indexLock) {
+            val files = _cachedSongs.value.map { MixFile(it.songId, it.fileSize, it.lastAccessedAt, it.autoMix) }
+            removeSongsFromCache(smartMixEvictions(files, budget, incoming))
+        }
+    }
+
+    fun observeSmartMix(db: MusicDatabase) {
+        scope.launch {
+            androidx.compose.runtime.snapshotFlow { Settings.shared.smartMixGb to Settings.shared.offlineMode }
+                .collectLatest { (gb, offline) ->
+                    trimMix(gb * 1024L * 1024L * 1024L)
+                    if (gb <= 0 || offline) return@collectLatest
+                    while (true) {
+                        if (windowsWifiOnPower() && getMaxCacheSizeMB() != 0L) {
+                            val songs = db.smartMixSongs().filterNot { isSongCached(it.id) || DownloadManager.isDownloaded(it.id) }
+                            for (song in songs.take(12)) {
+                                if (!windowsWifiOnPower() || Settings.shared.offlineMode) break
+                                cacheSong(song, autoMix = true)
+                                jobs[song.id]?.join()
+                            }
+                            delay(6L * 60 * 60 * 1000)
+                        } else {
+                            delay(15L * 60 * 1000)
+                        }
+                    }
+                }
+        }
+    }
+
     fun cacheSong(
         song: SongItem,
         resource: PlaybackResource? = null,
+        autoMix: Boolean = false,
         awaitReady: suspend () -> Unit = {},
     ) {
         if (resource != null && !resource.isDirectFile && !resource.isSabr) return
@@ -534,7 +571,7 @@ object SongCacheManager {
                                     ?: runCatching {
                                         val quality =
                                             try {
-                                                AudioQuality.valueOf(Settings.shared.audioQuality)
+                                                AudioQuality.valueOf(if (autoMix) Settings.shared.downloadAudioQuality else Settings.shared.audioQuality)
                                             } catch (_: Exception) {
                                                 AudioQuality.AUTO
                                             }
@@ -542,12 +579,15 @@ object SongCacheManager {
                                         GlobalYouTubeRepository.streamResolver?.resolveRemote(
                                             targetSong.id,
                                             hints,
-                                            quality,
+                                            if (autoMix) quality else com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore.streamingQuality(quality),
                                             sourceSong = targetSong,
                                             refresh = true,
                                         )
                                     }.getOrNull()
                                     ?: throw IOException("Failed to get stream URL")
+                            if (autoMix && (Settings.shared.offlineMode || Settings.shared.smartMixGb <= 0 ||
+                                    !windowsWifiOnPower() || DownloadManager.isDownloaded(targetSong.id))
+                            ) return@withLock
                             if (!cacheResource.isDirectFile && !cacheResource.isSabr) {
                                 return@withLock
                             }
@@ -555,11 +595,11 @@ object SongCacheManager {
                             val cacheBudget = if (maximumCacheBytes < 0L) MAX_AUDIO_BYTES else minOf(MAX_AUDIO_BYTES, maximumCacheBytes)
                             audio =
                                 if (importPlaybackCapture(cacheResource, targetSong.id, cacheBudget) != null) {
-                                    cacheFile(targetSong.id + extension(cacheResource.mimeType, false))
+                                    cacheFile(DownloadManager.fileKey(targetSong.id) + extension(cacheResource.mimeType, false))
                                 } else if (cacheResource.isSabr) {
-                                    fetchSabr(cacheResource, targetSong.id, cacheBudget, awaitReady)
-                                } else if (cacheResource.isDirectFile && cacheResource.contentLengthBytes == null) {
-                                    fetch(cacheResource.url, targetSong.id, false, cacheResource.headers, cacheBudget)
+                                    fetchSabr(cacheResource, targetSong.id, cacheBudget, awaitReady, autoMix)
+                                } else if (cacheResource.isDirectFile && (autoMix || cacheResource.contentLengthBytes == null)) {
+                                    fetch(cacheResource.url, DownloadManager.fileKey(targetSong.id), false, cacheResource.headers, cacheBudget)
                                         ?: throw IOException("Audio cache download failed")
                                 } else {
                                     throw IOException("Playback capture is incomplete")
@@ -573,7 +613,7 @@ object SongCacheManager {
                             thumbnail =
                                 targetSong.thumbnail?.takeIf { it.isNotBlank() }?.let {
                                     try {
-                                        fetch(it, "${targetSong.id}-thumb", true, maxBytes = thumbnailBudget)
+                                        fetch(it, "${DownloadManager.fileKey(targetSong.id)}-thumb", true, maxBytes = thumbnailBudget)
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (_: Exception) {
@@ -584,6 +624,11 @@ object SongCacheManager {
                             val unknownArtistLabel = getString(Res.string.unknown_artist)
                             synchronized(indexLock) {
                                 if (jobs[targetSong.id] !== coroutineContext[Job]) throw CancellationException("Cache entry removed")
+                                if (autoMix) {
+                                    val budget = Settings.shared.smartMixGb * 1024L * 1024L * 1024L
+                                    check(audio.length() in 1..budget && !Settings.shared.offlineMode)
+                                    trimMix(budget, audio.length())
+                                }
                                 mutateIndex { entries ->
                                     entries.removeAll { it.songId == targetSong.id }
                                     entries.add(
@@ -601,6 +646,7 @@ object SongCacheManager {
                                             itag = cacheResource.itag,
                                             mimeType = cacheResource.mimeType,
                                             codecs = cacheResource.codecs,
+                                            autoMix = autoMix,
                                         ),
                                     )
                                 }

@@ -56,3 +56,11 @@ internal fun playbackPollIntervalMs(
     val untilCrossfadeMs = durationMs - positionMs - crossfadeDurationMs
     return if (untilCrossfadeMs <= 1_100L * playbackSpeed.coerceAtLeast(1f)) 100L else 1_000L
 }
+
+internal fun shouldRefreshDiscordPresence(
+    enabled: Boolean,
+    playing: Boolean,
+    reporting: Boolean,
+    connected: Boolean,
+    authorized: Boolean,
+): Boolean = enabled && playing && reporting && connected && authorized

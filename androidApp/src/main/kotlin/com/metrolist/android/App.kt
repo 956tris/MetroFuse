@@ -440,12 +440,26 @@ class App :
         SongMetadataState.bind(get<MusicDatabase>(), get<CoroutineScope>())
         get<SongDownloadManager>().observeTrackedPlaylists(get<CoroutineScope>())
         get<CoroutineScope>().launch(Dispatchers.IO) {
+            var initialized = false
+            androidx.compose.runtime.snapshotFlow { Settings.shared.smartMixGb }.collectLatest { gb ->
+                val first = !initialized
+                initialized = true
+                if (first && gb == 0) return@collectLatest
+                com.metrolist.android.playback.scheduleSmartMix(this@App, gb)
+                if (gb == 0) get<AudioCacheManager>().trimMix(0L)
+            }
+        }
+        get<CoroutineScope>().launch(Dispatchers.IO) {
             delay(2_000)
             PlaybackNetworkStateStore.state
                 .map { it.connected }
                 .distinctUntilChanged()
                 .collectLatest { connected ->
-                    if (connected) get<AudioCacheManager>().repairDownloadedArtwork()
+                    val now = System.currentTimeMillis()
+                    if (connected && startupMaintenanceDue(Settings.shared.lastArtworkRepair, now, 24L * 60 * 60 * 1000)) {
+                        get<AudioCacheManager>().repairDownloadedArtwork()
+                        Settings.shared.lastArtworkRepair = now
+                    }
                 }
         }
         get<CoroutineScope>().launch(Dispatchers.IO) {
@@ -481,7 +495,16 @@ class App :
             }
         }
         get<CoroutineScope>().launch(Dispatchers.IO) {
-            if (get<SongDownloadManager>().hasRunnableDownloads()) DownloadService.start(this@App)
+            val manager = get<SongDownloadManager>()
+            androidx.compose.runtime.snapshotFlow { Settings.shared.offlineMode }.collectLatest { offline ->
+                if (!offline && manager.hasRunnableDownloads()) {
+                    if (com.metrolist.android.playback.downloadWorkers(this@App) == 0) {
+                        manager.deferTransfers()
+                    } else {
+                        DownloadService.start(this@App)
+                    }
+                }
+            }
         }
     }
 

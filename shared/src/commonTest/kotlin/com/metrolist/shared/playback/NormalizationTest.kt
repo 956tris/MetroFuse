@@ -8,6 +8,27 @@ import kotlin.test.assertTrue
 
 class NormalizationTest {
     @Test
+    fun soundCheckUsesLouderChannelAndRejectsMalformedOrSilentTags() {
+        val suffix = " 00000000".repeat(8)
+        assertEquals(-10.0, soundCheckGainDb(" 000003E8 00002710$suffix"))
+        assertEquals(null, soundCheckGainDb("00000000 00000000$suffix"))
+        assertEquals(null, soundCheckGainDb("000003E8 00002710"))
+        assertEquals(null, soundCheckGainDb("000003E8 bad-data$suffix"))
+    }
+
+    @Test
+    fun replayGainLoudnessUsesTrackThenAlbumAndRespectsPlaybackSettings() {
+        val louderFile = localReplayGainLoudness(-8.0, -2.0)
+        val quieterFile = localReplayGainLoudness(Double.NaN, 3.0)
+        assertEquals(-10.0, louderFile)
+        assertEquals(-21.0, quieterFile)
+        assertEquals(null, localReplayGainLoudness(null, Double.POSITIVE_INFINITY))
+        assertEquals(0.63095737f, playbackNormalizationGain(null, true, perceptualLoudnessDb = louderFile), 0.000001f)
+        assertEquals(1.4125376f, playbackNormalizationGain(null, true, perceptualLoudnessDb = quieterFile), 0.000001f)
+        assertEquals(1f, playbackNormalizationGain(null, false, perceptualLoudnessDb = louderFile))
+    }
+
+    @Test
     fun perceptualLoudnessOverridesRelativeLoudnessAndAllowsLegacyBoost() {
         assertEquals(1.4125376f, playbackNormalizationGain(12.0, true, perceptualLoudnessDb = -17.0), 0.000001f)
         assertEquals(1f, playbackNormalizationGain(-20.0, true, perceptualLoudnessDb = -14.0))

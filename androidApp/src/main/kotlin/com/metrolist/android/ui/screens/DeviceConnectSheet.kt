@@ -137,5 +137,8 @@ fun rememberDeviceConnectSettingsHost(): DeviceConnectSettingsHost {
         onPair = manager::pair,
         onCancelPairing = manager::rejectPairing,
         onForget = { id -> scope.launch { manager.forget(id) } },
+        onShareDownloads = AndroidDeviceConnect::shareDownloads,
+        onAcceptDownloads = AndroidDeviceConnect::acceptDownloads,
+        onDismissDownloads = manager::dismissDownloadOffer,
     )
 }

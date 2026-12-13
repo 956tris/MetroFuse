@@ -4,6 +4,7 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import com.metrolist.shared.db.getDatabaseBuilder
+import com.metrolist.shared.db.removeSchema66ForLegacyFixture
 import com.metrolist.shared.scrobble.PendingScrobble
 import com.metrolist.shared.scrobble.ScrobbleProvider
 import kotlinx.coroutines.flow.first
@@ -32,6 +33,7 @@ class LegacyBackupConversionTest {
                         }
                     }
                     JdbcSQLiteDriver().open(legacy.path).use { connection ->
+                        connection.removeSchema66ForLegacyFixture()
                         if (version < 58) connection.execSQL("DROP TABLE pending_scrobble")
                         connection.execSQL("PRAGMA user_version = $version")
                     }

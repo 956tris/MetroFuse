@@ -36,6 +36,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.FileNotFoundException
 import java.nio.file.Files
@@ -172,6 +173,7 @@ class MediaArtworkProviderTest {
                         assertEquals(8, bitmap.width)
                         assertEquals(8, bitmap.height)
                         assertEquals(null, cache?.openSnapshot(uri.getQueryParameter("key")!!))
+                        shadowOf(Looper.getMainLooper()).idle()
                         assertEquals(0, context.cacheDir.listFiles()!!.count { it.name.startsWith("media-artwork-") })
                         bitmap.recycle()
                     }

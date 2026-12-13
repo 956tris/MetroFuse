@@ -31,6 +31,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,7 +49,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,6 +69,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,6 +89,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -111,8 +116,10 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -138,24 +145,34 @@ import com.metrolist.desktop.state.playback.LyricsState
 import com.metrolist.desktop.state.playback.PlayerState
 import com.metrolist.desktop.storage.DownloadManager
 import com.metrolist.desktop.storage.DownloadState
+import com.metrolist.desktop.storage.DownloadTransferStats
+import com.metrolist.desktop.storage.DownloadedFile
 import com.metrolist.desktop.storage.downloadQueueSummary
 import com.metrolist.desktop.ui.layouts.AccountMenu
 import com.metrolist.desktop.utils.WindowDragHandle
 import com.metrolist.desktop.window.jna.structure.isWindows10OrLater
 import com.metrolist.shared.generated.resources.Res
+import com.metrolist.shared.generated.resources.active
 import com.metrolist.shared.generated.resources.cd_account_menu
 import com.metrolist.shared.generated.resources.cd_devtools
 import com.metrolist.shared.generated.resources.clear_search
 import com.metrolist.shared.generated.resources.close
-import com.metrolist.shared.generated.resources.completed_downloads
 import com.metrolist.shared.generated.resources.device_connect_title
 import com.metrolist.shared.generated.resources.dismiss
 import com.metrolist.shared.generated.resources.download_error_generic
-import com.metrolist.shared.generated.resources.downloading
-import com.metrolist.shared.generated.resources.downloading_count
+import com.metrolist.shared.generated.resources.download_eta
+import com.metrolist.shared.generated.resources.download_filter_completed
+import com.metrolist.shared.generated.resources.download_filter_failed
+import com.metrolist.shared.generated.resources.download_pause_all
+import com.metrolist.shared.generated.resources.download_paused
+import com.metrolist.shared.generated.resources.download_resume_all
+import com.metrolist.shared.generated.resources.download_retry_failed
+import com.metrolist.shared.generated.resources.download_speed
+import com.metrolist.shared.generated.resources.downloaded_songs_empty
 import com.metrolist.shared.generated.resources.downloads
+import com.metrolist.shared.generated.resources.downloads_empty
+import com.metrolist.shared.generated.resources.drag_to_reorder_x
 import com.metrolist.shared.generated.resources.edit_sidebar
-import com.metrolist.shared.generated.resources.errors
 import com.metrolist.shared.generated.resources.exit_fullscreen
 import com.metrolist.shared.generated.resources.expand
 import com.metrolist.shared.generated.resources.fullscreen
@@ -166,7 +183,10 @@ import com.metrolist.shared.generated.resources.menu_repeat_off
 import com.metrolist.shared.generated.resources.menu_repeat_one
 import com.metrolist.shared.generated.resources.menu_shuffle_off
 import com.metrolist.shared.generated.resources.menu_shuffle_on
+import com.metrolist.shared.generated.resources.move_down
+import com.metrolist.shared.generated.resources.move_up
 import com.metrolist.shared.generated.resources.next
+import com.metrolist.shared.generated.resources.nothing_to_show
 import com.metrolist.shared.generated.resources.pause
 import com.metrolist.shared.generated.resources.play
 import com.metrolist.shared.generated.resources.previous
@@ -190,10 +210,16 @@ import com.metrolist.shared.settings.displayName
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.navigation.navigationPopupSource
 import com.metrolist.shared.ui.theme.uiEnhanced
-import com.metrolist.shared.ui.utils.DragScrollableColumn
+import com.metrolist.shared.ui.utils.rememberFileSizeFormatter
 import com.metrolist.shared.ui.utils.verticalScrollWithDrag
 import com.metrolist.shared.utils.OsUtil
+import com.metrolist.shared.utils.formatDuration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 val LocalCaptionBarInsets = staticCompositionLocalOf { WindowInsets(0) }
 internal val DesktopTitleBarHeight = 48.dp
@@ -1177,6 +1203,12 @@ fun M3ExpressiveSearchBar(
     }
 }
 
+private enum class DownloadFilter(val label: StringResource) {
+    ACTIVE(Res.string.active),
+    FAILED(Res.string.download_filter_failed),
+    COMPLETED(Res.string.download_filter_completed),
+}
+
 @Composable
 fun ExpressiveDownloadIndicatorPill(
     colorScheme: ColorScheme,
@@ -1188,8 +1220,8 @@ fun ExpressiveDownloadIndicatorPill(
         remember(states) {
             states.filter { it.value == DownloadState.DOWNLOADING || it.value == DownloadState.QUEUED || it.value == DownloadState.FAILED }
         }
-    val pendingDownloadEntries = remember(pendingDownloads) { pendingDownloads.entries.toList() }
-    val isVisible = pendingDownloads.isNotEmpty()
+    val downloadedFiles by DownloadManager.downloadedFiles.collectAsState()
+    val isVisible = pendingDownloads.isNotEmpty() || downloadedFiles.isNotEmpty()
     val summary = downloadQueueSummary(pendingDownloads, progresses, LibraryState.sessionCompletedCount)
 
     val animatedProgress by animateFloatAsState(
@@ -1249,14 +1281,16 @@ fun ExpressiveDownloadIndicatorPill(
                         tint = if (summary.failed > 0) colorScheme.error else colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(14.dp),
                     )
-                    LinearWavyProgressIndicator(
-                        progress = { animatedProgress },
-                        modifier = Modifier.width(48.dp),
-                        color = colorScheme.primary,
-                        trackColor = colorScheme.onPrimaryContainer.copy(alpha = 0.2f),
-                    )
+                    if (pendingDownloads.isNotEmpty()) {
+                        LinearWavyProgressIndicator(
+                            progress = { animatedProgress },
+                            modifier = Modifier.width(48.dp),
+                            color = colorScheme.primary,
+                            trackColor = colorScheme.onPrimaryContainer.copy(alpha = 0.2f),
+                        )
+                    }
                     Text(
-                        text = "${summary.completed}/${summary.total}",
+                        text = if (pendingDownloads.isEmpty()) downloadedFiles.size.toString() else "${summary.completed}/${summary.total}",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
                         color = colorScheme.onPrimaryContainer,
                     )
@@ -1268,166 +1302,296 @@ fun ExpressiveDownloadIndicatorPill(
                 onDismissRequest = { showMenu = false },
                 modifier =
                     Modifier
-                        .width(300.dp)
-                        .heightIn(max = 320.dp)
+                        .width(340.dp)
+                        .heightIn(max = 392.dp)
                         .background(colorScheme.surfaceContainerHigh, RoundedCornerShape(16.dp))
                         .border(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                         .padding(12.dp),
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            stringResource(Res.string.downloads),
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = colorScheme.onSurface,
-                        )
-                        IconButton(
-                            onClick = { showMenu = false },
-                            modifier = Modifier.size(24.dp),
-                            shapes = IconButtonDefaults.shapes(),
-                        ) {
-                            Icon(
-                                MetrolistIcons.Default.Close,
-                                contentDescription = stringResource(Res.string.close),
-                                tint = colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
+                DownloadQueueMenu(
+                    states = pendingDownloads,
+                    progresses = progresses,
+                    downloadedFiles = downloadedFiles,
+                    colorScheme = colorScheme,
+                    close = { showMenu = false },
+                )
+            }
+        }
+    }
+}
 
-                    Text(
-                        stringResource(Res.string.downloading_count, summary.active),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colorScheme.onSurfaceVariant,
-                    )
-                    val counts = listOf(Res.string.completed_downloads to summary.completed, Res.string.errors to summary.failed)
-                    counts.forEach { (label, count) ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(stringResource(label), style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
-                            Text(count.toString(), style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
-                        }
-                    }
-
-                    DragScrollableColumn(
-                        // DropdownMenu queries intrinsic height while measuring width; lazy lists require an explicit height.
-                        modifier = Modifier.fillMaxWidth().height(200.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(pendingDownloadEntries, key = { it.key }) { entry ->
-                            val songId = entry.key
-                            val state = entry.value
-                            val songTitle = LibraryState.downloadTitles[songId] ?: songId
-                            val progress = progresses[songId] ?: 0f
-                            val animatedItemProgress by animateFloatAsState(
-                                targetValue = progress,
-                                animationSpec = spring(stiffness = Spring.StiffnessLow),
-                            )
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(colorScheme.surfaceContainer)
-                                        .padding(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+@Composable
+private fun DownloadQueueMenu(
+    states: Map<String, DownloadState>,
+    progresses: Map<String, Float>,
+    downloadedFiles: List<DownloadedFile>,
+    colorScheme: ColorScheme,
+    close: () -> Unit,
+) {
+    val paused by DownloadManager.paused.collectAsState()
+    val queuedIds by DownloadManager.queuedSongIds.collectAsState()
+    val transferStats by DownloadManager.transferStats.collectAsState()
+    val activeIds = remember(states, queuedIds) {
+        desktopActiveDownloadOrder(states, queuedIds)
+    }
+    val failedIds = remember(states) { states.filterValues { it == DownloadState.FAILED }.keys.toList() }
+    val completed = remember(downloadedFiles) { downloadedFiles.sortedByDescending { it.downloadDate } }
+    var filter by remember {
+        mutableStateOf(
+            when {
+                activeIds.isNotEmpty() -> DownloadFilter.ACTIVE
+                failedIds.isNotEmpty() -> DownloadFilter.FAILED
+                else -> DownloadFilter.COMPLETED
+            },
+        )
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(filter) { listState.scrollToItem(0) }
+    val movableIds = remember(queuedIds, states) { queuedIds.filter { states[it] == DownloadState.QUEUED } }
+    val latestMovableIds by rememberUpdatedState(movableIds)
+    val reorderState =
+        rememberReorderableLazyListState(listState) { from, to ->
+            val moved = from.key as? String ?: return@rememberReorderableLazyListState
+            val target = to.key as? String ?: return@rememberReorderableLazyListState
+            val sourceIndex = latestMovableIds.indexOf(moved)
+            val targetIndex = latestMovableIds.indexOf(target)
+            if (sourceIndex >= 0 && targetIndex >= 0 && sourceIndex != targetIndex) {
+                val before = if (sourceIndex < targetIndex) latestMovableIds.getOrNull(targetIndex + 1) else target
+                DownloadManager.moveQueued(moved, before)
+            }
+        }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(Res.string.downloads),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = close, modifier = Modifier.size(32.dp), shapes = IconButtonDefaults.shapes()) {
+                Icon(MetrolistIcons.Default.Close, stringResource(Res.string.close), modifier = Modifier.size(16.dp))
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DownloadFilter.entries.forEach { option ->
+                FilterChip(
+                    selected = filter == option,
+                    onClick = { filter = option },
+                    label = { Text(stringResource(option.label)) },
+                )
+            }
+        }
+        val emptyText =
+            when (filter) {
+                DownloadFilter.ACTIVE -> Res.string.downloads_empty.takeIf { activeIds.isEmpty() }
+                DownloadFilter.FAILED -> Res.string.nothing_to_show.takeIf { failedIds.isEmpty() }
+                DownloadFilter.COMPLETED -> Res.string.downloaded_songs_empty.takeIf { completed.isEmpty() }
+            }
+        if (emptyText != null) {
+            Box(Modifier.fillMaxWidth().height(128.dp), contentAlignment = Alignment.Center) {
+                Text(stringResource(emptyText), style = MaterialTheme.typography.bodySmall, color = colorScheme.onSurfaceVariant)
+            }
+        } else {
+            // DropdownMenu queries intrinsic width. Give the lazy list explicit dimensions.
+            LazyColumn(
+                modifier = Modifier.width(310.dp).height(208.dp),
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                when (filter) {
+                    DownloadFilter.ACTIVE -> items(activeIds, key = { it }) { songId ->
+                        val position = movableIds.indexOf(songId)
+                        val canDrag = position >= 0 && movableIds.size > 1
+                        val title = LibraryState.downloadTitles[songId] ?: songId
+                        ReorderableItem(reorderState, key = songId, enabled = canDrag) {
+                            DesktopDownloadRow(
+                                title = title,
+                                state = states[songId] ?: DownloadState.QUEUED,
+                                progress = progresses[songId] ?: 0f,
+                                transfer = transferStats[songId],
+                                paused = paused,
+                                colorScheme = colorScheme,
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        songTitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color = colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (state != DownloadState.FAILED) {
-                                        Text(
-                                            if (state == DownloadState.QUEUED) {
-                                                stringResource(Res.string.queued)
-                                            } else {
-                                                "${(animatedItemProgress * 100).toInt()}%"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                            color = colorScheme.primary,
-                                        )
-                                    }
-                                }
-                                if (state == DownloadState.FAILED) {
-                                    Text(
-                                        stringResource(Res.string.download_error_generic),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colorScheme.error,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TextButton(
-                                            onClick = { DownloadManager.retryFailedDownload(songId) },
-                                            shapes = ButtonDefaults.shapes(),
-                                        ) {
-                                            Text(stringResource(Res.string.retry))
-                                        }
-                                        TextButton(
-                                            onClick = { DownloadManager.dismissFailedDownload(songId) },
-                                            shapes = ButtonDefaults.shapes(),
-                                        ) {
-                                            Text(stringResource(Res.string.dismiss))
-                                        }
-                                    }
-                                }
-                                if (state == DownloadState.DOWNLOADING) {
-                                    LinearWavyProgressIndicator(
-                                        progress = { animatedItemProgress },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        color = colorScheme.primary,
-                                        trackColor = colorScheme.primary.copy(alpha = 0.2f),
+                                if (canDrag) {
+                                    val label = stringResource(Res.string.drag_to_reorder_x, title)
+                                    val up = stringResource(Res.string.move_up)
+                                    val down = stringResource(Res.string.move_down)
+                                    Icon(
+                                        MetrolistIcons.Outlined.DragHandle,
+                                        label,
+                                        modifier =
+                                            Modifier.size(32.dp).draggableHandle()
+                                                .semantics {
+                                                    customActions = buildList {
+                                                        if (position > 0) add(CustomAccessibilityAction(up) {
+                                                            DownloadManager.moveQueued(songId, movableIds[position - 1])
+                                                            true
+                                                        })
+                                                        if (position < movableIds.lastIndex) add(CustomAccessibilityAction(down) {
+                                                            DownloadManager.moveQueued(songId, movableIds.getOrNull(position + 2))
+                                                            true
+                                                        })
+                                                    }
+                                                }.padding(6.dp),
                                     )
                                 }
                             }
                         }
                     }
 
-                    if (summary.active > 0) {
-                        Surface(
-                            onClick = {
-                                DownloadManager.stopActiveDownloads()
-                                showMenu = false
+                    DownloadFilter.FAILED -> items(failedIds, key = { it }) { songId ->
+                        DesktopDownloadRow(
+                            title = LibraryState.downloadTitles[songId] ?: songId,
+                            state = DownloadState.FAILED,
+                            colorScheme = colorScheme,
+                            failureActions = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = { DownloadManager.retryFailedDownload(songId) },
+                                        shapes = ButtonDefaults.shapes(),
+                                    ) { Text(stringResource(Res.string.retry)) }
+                                    TextButton(
+                                        onClick = { DownloadManager.dismissFailedDownload(songId) },
+                                        shapes = ButtonDefaults.shapes(),
+                                    ) { Text(stringResource(Res.string.dismiss)) }
+                                }
                             },
-                            shape = RoundedCornerShape(10.dp),
-                            color = colorScheme.errorContainer.copy(alpha = 0.85f),
-                            modifier = Modifier.fillMaxWidth().height(34.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    MetrolistIcons.Default.Close,
-                                    contentDescription = null,
-                                    tint = colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    stringResource(Res.string.stop_downloading),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = colorScheme.onErrorContainer,
-                                )
+                        )
+                    }
+
+                    DownloadFilter.COMPLETED -> items(completed, key = { it.songId }) { file ->
+                        val bytes by produceState<Long?>(null, file.audioFilePath) {
+                            value = withContext(Dispatchers.IO) {
+                                DownloadManager.safePersistedFile(file.audioFilePath)?.length()?.takeIf { it > 0 }
                             }
                         }
+                        val formatSize = rememberFileSizeFormatter()
+                        DesktopDownloadRow(
+                            title = file.title,
+                            state = DownloadState.DOWNLOADED,
+                            completedDetails = listOfNotNull(
+                                file.artist.takeIf { it.isNotBlank() },
+                                bytes?.let(formatSize),
+                            ),
+                            colorScheme = colorScheme,
+                        )
                     }
                 }
             }
+        }
+        when (filter) {
+            DownloadFilter.ACTIVE -> if (activeIds.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = if (paused) DownloadManager::resumeAll else DownloadManager::pauseAll,
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
+                        Text(stringResource(if (paused) Res.string.download_resume_all else Res.string.download_pause_all))
+                    }
+                    TextButton(onClick = DownloadManager::stopActiveDownloads, shapes = ButtonDefaults.shapes()) {
+                        Text(stringResource(Res.string.stop_downloading), color = colorScheme.error)
+                    }
+                }
+            }
+
+            DownloadFilter.FAILED -> if (failedIds.isNotEmpty()) {
+                TextButton(onClick = DownloadManager::retryAllFailed, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(Res.string.download_retry_failed))
+                }
+            }
+
+            DownloadFilter.COMPLETED -> Unit
+        }
+    }
+}
+
+internal fun desktopActiveDownloadOrder(
+    states: Map<String, DownloadState>,
+    queuedIds: List<String>,
+): List<String> {
+    val running = states.filterValues { it == DownloadState.DOWNLOADING }.keys
+    val queued = states.filterValues { it == DownloadState.QUEUED }.keys
+    return (running + queuedIds.filter { it in queued } + queued).toList()
+}
+
+@Composable
+private fun DesktopDownloadRow(
+    title: String,
+    state: DownloadState,
+    colorScheme: ColorScheme,
+    paused: Boolean = false,
+    progress: Float = 0f,
+    transfer: DownloadTransferStats? = null,
+    completedDetails: List<String> = emptyList(),
+    failureActions: @Composable () -> Unit = {},
+    reorderHandle: @Composable () -> Unit = {},
+) {
+    val formatSize = rememberFileSizeFormatter()
+    val details = buildList {
+        addAll(completedDetails)
+        if (transfer != null) {
+            val downloaded = transfer.bytesDownloaded
+            val total = transfer.totalBytes?.takeIf { it > 0 }
+            if (total != null) {
+                add("${formatSize(downloaded)} / ${formatSize(total)}")
+            } else if (downloaded > 0) {
+                add(formatSize(downloaded))
+            }
+            transfer.codec?.takeIf { it.isNotBlank() }?.let { add(it) }
+            val speed = transfer.bytesPerSecond
+            if (state == DownloadState.DOWNLOADING && speed > 0 && !paused) {
+                add(stringResource(Res.string.download_speed, formatSize(speed)))
+                val remaining = total?.minus(downloaded)?.takeIf { it > 0 }
+                if (remaining != null) {
+                    val estimate = (remaining.toDouble() / speed * 1000).toLong().coerceAtLeast(1_000)
+                    add(stringResource(Res.string.download_eta, formatDuration(estimate)))
+                }
+            }
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colorScheme.surfaceContainer).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            when (state) {
+                DownloadState.QUEUED, DownloadState.DOWNLOADING -> {
+                    val status =
+                        when {
+                            paused -> stringResource(Res.string.download_paused)
+                            state == DownloadState.QUEUED -> stringResource(Res.string.queued)
+                            else -> "${(progress * 100).toInt()}%"
+                        }
+                    Text(status, style = MaterialTheme.typography.labelSmall, color = colorScheme.primary)
+                }
+
+                else -> Unit
+            }
+            reorderHandle()
+        }
+        if (details.isNotEmpty()) {
+            Text(details.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
+        }
+        if (state == DownloadState.FAILED) {
+            Text(stringResource(Res.string.download_error_generic), style = MaterialTheme.typography.bodySmall, color = colorScheme.error)
+            failureActions()
+        }
+        if (state == DownloadState.DOWNLOADING) {
+            val animatedProgress by animateFloatAsState(progress, spring(stiffness = Spring.StiffnessLow))
+            LinearWavyProgressIndicator(
+                progress = { animatedProgress },
+                modifier = Modifier.fillMaxWidth(),
+                color = colorScheme.primary,
+                trackColor = colorScheme.primary.copy(alpha = 0.2f),
+            )
         }
     }
 }

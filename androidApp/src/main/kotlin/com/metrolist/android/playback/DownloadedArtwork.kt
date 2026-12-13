@@ -2,6 +2,7 @@ package com.metrolist.android.playback
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
 import coil3.imageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
@@ -16,6 +17,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okio.ByteString.Companion.encodeUtf8
 import timber.log.Timber
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 internal class DownloadedArtwork(
     private val context: Context,
@@ -31,7 +34,7 @@ internal class DownloadedArtwork(
 
     suspend fun retain(url: String?) =
         withContext(Dispatchers.IO) {
-            if (url.isNullOrBlank()) return@withContext
+            if (url.isNullOrBlank() || com.metrolist.shared.settings.Settings.shared.offlineMode) return@withContext
             val destination = file(url)
             if (destination.length() > 0) return@withContext
             try {
@@ -55,7 +58,10 @@ internal class DownloadedArtwork(
                                     "Could not encode download artwork"
                                 }
                             }
-                            check(temporary.renameTo(destination)) { "Could not publish download artwork" }
+                            if (!temporary.renameTo(destination)) {
+                                check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { "Could not publish download artwork" }
+                                Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                            }
                             true
                         } finally {
                             temporary.delete()

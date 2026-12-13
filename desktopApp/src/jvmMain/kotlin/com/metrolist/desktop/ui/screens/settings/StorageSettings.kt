@@ -408,6 +408,7 @@ fun StorageSettingsScreen(
                     isFirst = true,
                     onClick = onNavigateToDownloads,
                 )
+                com.metrolist.shared.ui.settings.DownloadPreferences(android = false, verify = DownloadManager::verifyDownloads)
                 StorageSettingRow(stringResource(Res.string.download_location), usage?.directory ?: calculating)
                 val selectTitle = stringResource(Res.string.select_download_directory)
                 StorageSettingRow(

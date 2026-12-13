@@ -20,6 +20,47 @@ import kotlin.test.assertTrue
 
 class DesktopPlatformSettingsTest {
     @Test
+    fun persistedHomeAndLibrarySourceSurvivesColdStartAndTemporaryOfflineMode() {
+        val root = java.nio.file.Files.createTempDirectory("metrofuse-source-").toFile()
+        val previous = com.metrolist.shared.settings.Settings.sharedOverrideForTest()
+        val previousSources = com.metrolist.shared.plugins.PluginServicesStore.frontends.value
+        val file = File(root, "settings.properties")
+        val secrets = UnavailableSecretStore(File(root, "secrets.properties"), RuntimeException("Test store"))
+        val provider = com.metrolist.shared.plugins.MusicFrontend("innertube-x", "YouTube Music")
+        try {
+            fun open(): DesktopFileSettings {
+                val properties = java.util.Properties()
+                if (file.exists()) file.inputStream().use { properties.load(it) }
+                return DesktopFileSettings(file, properties, secrets).also {
+                    Settings.replaceSharedForTest(Settings(it))
+                }
+            }
+            val first = open()
+            com.metrolist.shared.plugins.PluginServicesStore.frontends.value = listOf(provider)
+            com.metrolist.shared.plugins.selectMusicFrontend(provider.owner)
+            first.flush()
+            com.metrolist.shared.plugins.PluginServicesStore.frontends.value = emptyList()
+            val second = open()
+            assertEquals("", com.metrolist.shared.plugins.effectiveMusicFrontendOwner())
+            assertEquals("plugin:innertube-x", Settings.shared.musicFrontendOwner)
+            com.metrolist.shared.plugins.PluginServicesStore.frontends.value = listOf(provider)
+            assertEquals(provider.owner, com.metrolist.shared.plugins.effectiveMusicFrontendOwner())
+            Settings.shared.offlineMode = true
+            assertEquals("", com.metrolist.shared.plugins.effectiveMusicFrontendOwner())
+            Settings.shared.offlineMode = false
+            assertEquals(provider.owner, com.metrolist.shared.plugins.effectiveMusicFrontendOwner())
+            com.metrolist.shared.plugins.selectMusicFrontend("")
+            second.flush()
+            open()
+            assertEquals("", com.metrolist.shared.plugins.effectiveMusicFrontendOwner())
+        } finally {
+            Settings.replaceSharedForTest(previous)
+            com.metrolist.shared.plugins.PluginServicesStore.frontends.value = previousSources
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun providerAiKeysMigrateToAndRemainInTheSecretStore() {
         val root = createTempDirectory("provider-ai-keys").toFile()
         try {

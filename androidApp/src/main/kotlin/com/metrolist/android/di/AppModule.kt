@@ -29,6 +29,7 @@ import com.metrolist.shared.db.daos.DatabaseDao
 import com.metrolist.shared.db.entities.toSongItem
 import com.metrolist.shared.db.getDatabaseBuilder
 import com.metrolist.shared.local.LocalLibraryImporter
+import com.metrolist.shared.playback.withLocalReplayGain
 import com.metrolist.shared.youtube.benchmark.PlaybackBenchmarkEnvironment
 import com.metrolist.shared.youtube.benchmark.PlaybackBenchmarkRunner
 import com.metrolist.shared.youtube.logging.MetrolistInnerTubeLogger
@@ -68,9 +69,11 @@ val appModule =
         }
 
         single<LocalAudioSource> {
+            val database = get<MusicDatabase>()
             LocalAudioSource { id, song ->
-                val storedSong = song ?: get<MusicDatabase>().dao().getSongById(id)?.toSongItem()
+                val storedSong = song ?: database.dao().getSongById(id)?.toSongItem()
                 localPlaybackResource(androidContext(), id, storedSong?.duration)
+                    ?.let { database.withLocalReplayGain(it) }
                     ?: storedSong?.let { get<AudioCacheManager>().getCachedPlaybackResource(it) }
             }
         }

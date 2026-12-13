@@ -23,9 +23,11 @@ suspend fun downloadSabrAudio(
     awaitReady: suspend () -> Unit = {},
     onProgress: (Long, Long?) -> Unit = { _, _ -> },
     maxBytes: Long = 512L * 1024 * 1024,
+    forDownload: Boolean = true,
 ) {
     val bootstrap = requireNotNull(resource.sabrBootstrap)
-    val quality = runCatching { AudioQuality.valueOf(Settings.shared.audioQuality) }.getOrDefault(AudioQuality.AUTO)
+    val preference = if (forDownload) Settings.shared.downloadAudioQuality else Settings.shared.audioQuality
+    val quality = AudioQuality.entries.firstOrNull { it.name == preference } ?: AudioQuality.AUTO
     val chunks =
         renewingSabrDownload(
             resource,
@@ -47,7 +49,8 @@ suspend fun downloadSabrAudio(
                     ContentHints(
                         wantVideo = false,
                         sabrFirst = true,
-                        playbackClientOverrideId = current.profileId.removeSuffix("__nopo").removeSuffix("__po"),
+                        playbackClientOverrideId = if (resolver is com.metrolist.shared.plugins.PluginStreamResolver) null
+                            else current.profileId.removeSuffix("__nopo").removeSuffix("__po"),
                     ).withStreamCapabilities(allowHls = false, allowSabr = true, allowBoundedRange = true),
                     quality,
                     refresh = true,

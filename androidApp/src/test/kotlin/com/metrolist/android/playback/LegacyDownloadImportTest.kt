@@ -75,7 +75,7 @@ class LegacyDownloadImportTest {
                 val imported = checkNotNull(database.dao().cachedAudio("done"))
                 assertEquals(KIND_DOWNLOAD, imported.kind)
                 assertEquals("audio/webm", imported.mimeType)
-                assertTrue(imported.filePath.endsWith("/downloads/done.webm"))
+                assertEquals(File(context.filesDir, "downloads/done.webm").canonicalFile, File(imported.filePath).canonicalFile)
                 assertArrayEquals(audio, File(imported.filePath).readBytes())
                 assertTrue(checkNotNull(database.dao().song("done").first()).song.isDownloaded)
                 assertNull(database.dao().cachedAudio("partial"))

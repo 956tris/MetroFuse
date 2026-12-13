@@ -17,6 +17,7 @@ import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.isVideoSong
 import com.metrolist.shared.playback.NoPlayableSourceException
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.youtube.playback.LocalAudioSource
 import com.metrolist.shared.youtube.playback.PlaybackResource
@@ -192,29 +193,35 @@ class PluginStreamResolver(
         if (hints.playbackClientOverrideId != null) {
             throw NoPlayableSourceException(NoPlayableSourceException.Reason.VIDEO_UNSUPPORTED)
         }
+        val settings = Settings.shared
+        val configuredFrontend = settings.musicFrontendOwner.toHomeSelection()
         if (hints.wantVideo) {
-            if (hints.isLocal == true || song?.isLocal == true || offlineOnly()) {
+            if (hints.isLocal == true || song?.isLocal == true || settings.offlineMode || configuredFrontend == HomeSelection.Offline) {
                 throw NoPlayableSourceException(NoPlayableSourceException.Reason.VIDEO_UNSUPPORTED)
             }
             val currentServices =
                 PluginServicesStore.current
                     ?: throw NoPlayableSourceException(NoPlayableSourceException.Reason.VIDEO_UNSUPPORTED)
-            if (Settings.shared.musicFrontendOwner.toHomeSelection() is HomeSelection.Plugin) currentServices.awaitReady()
-            if (!currentServices.supportsVideo) {
+            currentServices.awaitReady()
+            if (offlineOnly() || !currentServices.supportsVideo) {
                 throw NoPlayableSourceException(NoPlayableSourceException.Reason.VIDEO_UNSUPPORTED)
             }
             // The video button: resolve audio as usual, then let the selected plugin supply the picture.
             val audio = resolveAudio(id, hints.copy(wantVideo = false), quality, song, refresh, excludedProviders, allowLocal)
-            return currentServices.video(
+            val video = currentServices.video(
                 id = id,
                 song = song,
                 audio = audio,
                 maxHeight = hints.maxVideoHeight,
                 allowSabr = hints.allowSabr,
                 allowHls = true,
-            ) ?: throw NoPlayableSourceException(NoPlayableSourceException.Reason.VIDEO_UNSUPPORTED)
+            )
+            if (video == null || offlineOnly()) {
+                throw NoPlayableSourceException(NoPlayableSourceException.Reason.VIDEO_UNSUPPORTED)
+            }
+            return video
         }
-        if (allowLocal && (offlineOnly() || PluginServicesStore.current?.audioMatch(id) == null)) {
+        if (allowLocal && (offlineOnly() || !PlaybackNetworkStateStore.current.connected || PluginServicesStore.current?.audioMatch(id) == null)) {
             localAudioSource?.resolve(id, song)?.let {
                 if (offlineOnly() && it.networkUrl != null) {
                     throw NoPlayableSourceException(NoPlayableSourceException.Reason.OFFLINE_MODE)
@@ -222,7 +229,10 @@ class PluginStreamResolver(
                 return it
             }
         }
-        if (Settings.shared.musicFrontendOwner.toHomeSelection() is HomeSelection.Plugin) PluginServicesStore.current?.awaitReady()
+        if (settings.offlineMode || configuredFrontend == HomeSelection.Offline) {
+            throw NoPlayableSourceException(NoPlayableSourceException.Reason.OFFLINE_MODE)
+        }
+        PluginServicesStore.current?.awaitReady()
         if (offlineOnly()) throw NoPlayableSourceException(NoPlayableSourceException.Reason.OFFLINE_MODE)
         if (hints.isLocal == true || song?.isLocal == true) {
             throw NoPlayableSourceException(NoPlayableSourceException.Reason.LOCAL_FILE_MISSING)
@@ -231,8 +241,10 @@ class PluginStreamResolver(
         val currentServices =
             PluginServicesStore.current
                 ?: throw NoPlayableSourceException(NoPlayableSourceException.Reason.NO_AUDIO_PROVIDER)
+        // Downloads use resolveRemote and keep the separate download preference.
+        val streamQuality = if (allowLocal) PlaybackNetworkStateStore.streamingQuality(quality) else quality
         val resolved =
-            currentServices.resolve(id, song, quality, refresh, excludedProviders)
+            currentServices.resolve(id, song, streamQuality, refresh, excludedProviders)
                 ?: throw NoPlayableSourceException(NoPlayableSourceException.Reason.NO_PROVIDER_SUCCEEDED)
         if (offlineOnly()) throw NoPlayableSourceException(NoPlayableSourceException.Reason.OFFLINE_MODE)
         return resolved

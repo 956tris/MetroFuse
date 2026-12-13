@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -76,11 +77,17 @@ class Runtime(
     private val credentialStore: CredentialStore = UnavailableCredentialStore,
     private val onPluginFailure: (PluginFailure) -> Unit = {},
     private val externalPluginProvider: ExternalPluginProvider? = null,
+    private val isOffline: () -> Boolean = { false },
+    private val offlineChanges: Flow<Boolean> = emptyFlow(),
 ) {
     private val runtimeJob = SupervisorJob(parentScope.coroutineContext[Job])
     val scope = CoroutineScope(parentScope.coroutineContext + runtimeJob)
     val registry = Registry(::reportPluginFailure)
     private val failureReports = PluginFailureReports()
+
+    private fun requireOnline() {
+        if (isOffline()) throw IOException("OFFLINE_MODE")
+    }
 
     internal fun reportPluginFailure(
         owner: String,
@@ -267,6 +274,16 @@ class Runtime(
 
     init {
         monitorUi()
+        scope.launch {
+            offlineChanges.collect { offline ->
+                if (offline) {
+                    networking.cancelRequests()
+                    sessions.values.forEach { it.disconnectSockets() }
+                } else {
+                    refreshMetadata()
+                }
+            }
+        }
         scope.launch {
             val completedAccounts = mutableMapOf<String, Pair<PluginLoginState, Long>>()
             logins.states.collect { states ->
@@ -840,6 +857,11 @@ class Runtime(
                 val requestedTrack = player.state.value.track
                 val epoch = registry.providerEpoch
                 val policy = pipelines.metadataPolicy.value
+                if (isOffline()) {
+                    metadataDocument.value = MetadataMapping.fromTrack(requestedTrack)
+                    metadata.value = requestedTrack
+                    return@withLock
+                }
                 var value = requestedTrack
                 for (p in registry.metadataProviders()) {
                     try {
@@ -851,7 +873,7 @@ class Runtime(
                     }
                 }
                 val document = pipelines.metadata(MetadataMapping.fromTrack(value))
-                if (player.state.value.track == requestedTrack && registry.providerEpoch == epoch &&
+                if (!isOffline() && player.state.value.track == requestedTrack && registry.providerEpoch == epoch &&
                     pipelines.metadataPolicy.value == policy
                 ) {
                     metadataDocument.value = document
@@ -975,7 +997,7 @@ class Runtime(
                 }
                 val wasEnabled = previous?.state == "Enabled"
                 if (wasEnabled && allowAutoReactivate) {
-                    disable(targetId)
+                    disableInternal(targetId, clearDesired = false)
                 }
                 val stamp = "${ext.packageName}:${ext.lastUpdateTime}:${ext.apkFile.length()}:${ext.apkFile.absolutePath}"
                 val manifest = PackageStore.prepareExternalApk(ext.apkFile, cacheDir, platform, stamp)
@@ -1182,15 +1204,22 @@ class Runtime(
             }
         }
 
-    suspend fun disable(id: String) =
+    suspend fun disable(id: String) = disableInternal(id, clearDesired = true)
+
+    private suspend fun disableInternal(
+        id: String,
+        clearDesired: Boolean,
+    ) =
         withContext(Dispatchers.Default) {
             gate.withLock {
                 val dependents = plugins.value.filter { it.state == "Enabled" && id in it.manifest.dependencies }
                 require(dependents.isEmpty()) { "Disable dependents first: ${dependents.map { it.manifest.id }}" }
                 stop(id)
                 refreshMetadata()
-                desiredEnabled = desiredEnabled - id
-                saveConfiguration()
+                if (clearDesired) {
+                    desiredEnabled = desiredEnabled - id
+                    saveConfiguration()
+                }
             }
         }
 
@@ -1415,10 +1444,13 @@ class Runtime(
         var native: NativeHandle? = null
         private val jsLoginState = MutableStateFlow(PluginLoginState())
 
+        fun disconnectSockets() = sockets.disconnect()
+
         fun bindHome() {
             val provider = native?.plugin as? HomePlugin
             homes.bindPaged(id) { request, continuation ->
                 owned {
+                    if (isOffline()) return@owned HomePage(emptyList())
                     val page =
                         if (js !=
                             null
@@ -1443,6 +1475,7 @@ class Runtime(
                         } else {
                             HomePage(provider?.getHome(request).orEmpty())
                         }
+                    if (isOffline()) return@owned HomePage(emptyList())
                     validateHome(page.shelves)
                     page.copy(shelves = pipelines.home(id, page.shelves))
                 }
@@ -1593,7 +1626,11 @@ class Runtime(
                     }
                 override val network =
                     object : PluginNetwork {
-                        override suspend fun request(request: HttpRequest): HttpResponse = owned { networking.request(request) }
+                        override suspend fun request(request: HttpRequest): HttpResponse =
+                            owned {
+                                requireOnline()
+                                networking.request(request)
+                            }
                     }
                 override val resources =
                     object : PluginResources {
@@ -2055,6 +2092,7 @@ class Runtime(
                     owned {
                         when (args[0]) {
                             "open" -> {
+                                requireOnline()
                                 val request =
                                     try {
                                         codec.decodeFromString<PluginSocketRequest>(args[1] as String)
@@ -2069,6 +2107,7 @@ class Runtime(
                             }
 
                             "send" -> {
+                                requireOnline()
                                 sockets.send(args[1] as String, args[2] as String)
                                 null
                             }

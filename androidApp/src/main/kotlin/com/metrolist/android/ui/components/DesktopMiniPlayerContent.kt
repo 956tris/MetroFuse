@@ -27,12 +27,14 @@ import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +63,8 @@ import com.metrolist.shared.settings.displayName
 import com.metrolist.shared.ui.components.LiveBadge
 import com.metrolist.shared.ui.components.PlayerPrimaryControls
 import com.metrolist.shared.ui.components.sliders.PlaybackProgressSlider
+import com.metrolist.shared.ui.components.sliders.collectPlaybackDisplayState
+import com.metrolist.shared.ui.components.sliders.progressAtPixel
 import com.metrolist.shared.ui.components.sliders.rememberPendingSeekPosition
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.utils.formatDuration
@@ -201,7 +205,14 @@ private fun DesktopMiniPlayerProgress(
     val isLive = currentSong?.isLive == true || playbackResource?.isLive == true
     val position = if (active) player.currentPosition.collectAsState() else remember { mutableStateOf(player.currentPosition.value) }
     val duration by player.duration.collectAsState()
-    val buffered by player.bufferedProgress.collectAsState()
+    var widthPx by remember { mutableIntStateOf(0) }
+    val progressWidth = widthPx
+    val buffered by player.bufferedProgress.collectPlaybackDisplayState(active && !isLive) {
+        progressAtPixel(it, progressWidth)
+    }
+    val elapsedSeconds by player.currentPosition.collectPlaybackDisplayState(active) {
+        it.coerceAtLeast(0L) / 1_000L
+    }
     var draggedFraction by remember(songId) { mutableStateOf<Float?>(null) }
     var pendingSeek by rememberPendingSeekPosition(
         songId = songId,
@@ -210,15 +221,22 @@ private fun DesktopMiniPlayerProgress(
         position = { position.value },
     )
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(formatDuration(pendingSeek?.targetMs ?: position.value), color = contentColor, style = MaterialTheme.typography.labelSmall)
+        Text(
+            formatDuration(pendingSeek?.targetMs ?: elapsedSeconds * 1_000L),
+            color = contentColor,
+            style = MaterialTheme.typography.labelSmall,
+        )
         PlaybackProgressSlider(
             value = 0f,
             valueProvider = {
                 if (isLive) {
                     1f
                 } else {
-                    draggedFraction
-                        ?: if (duration > 0) (pendingSeek?.targetMs ?: position.value).toFloat() / duration else 0f
+                    draggedFraction ?: if (duration > 0) {
+                        progressAtPixel((pendingSeek?.targetMs ?: position.value).toFloat() / duration, progressWidth)
+                    } else {
+                        0f
+                    }
                 }
             },
             onValueChange = {
@@ -243,7 +261,7 @@ private fun DesktopMiniPlayerProgress(
             animate = active,
             bufferedFraction = if (isLive) 1f else buffered,
             modifier =
-                Modifier.weight(1f).then(
+                Modifier.weight(1f).onSizeChanged { widthPx = it.width }.then(
                     if (Settings.shared.sliderStyle == SliderStyle.DEFAULT) Modifier else Modifier.height(40.dp),
                 ),
         )

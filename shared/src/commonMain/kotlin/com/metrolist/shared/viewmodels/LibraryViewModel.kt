@@ -774,7 +774,7 @@ class LibraryViewModel(
                 )
             }
         val songs =
-            dao.songsByCreateDateAsc().first().filterNot { it.song.isEpisode }.map { song ->
+            dao.songsByCreateDateAsc().first().filterNot { it.song.isEpisode || (it.song.isLocal && it.song.isUnavailable) }.map { song ->
                 song.toSongItem().copy(
                     libraryAddedAt = song.song.inLibrary.toEpochMilliseconds(),
                     libraryUpdatedAt = song.song.inLibrary.toEpochMilliseconds(),
@@ -868,7 +868,7 @@ class LibraryViewModel(
             }
         }
         if (useUpstreamLibrary) return items
-        val availableSongs = dao.allSongs().first().filter { it.song.isLocal || it.song.isDownloaded || it.song.isCached }
+        val availableSongs = dao.allSongs().first().filter { !it.song.isUnavailable && (it.song.isLocal || it.song.isDownloaded || it.song.isCached) }
         val songIds = availableSongs.mapTo(mutableSetOf()) { it.id }
         val albumIds = availableSongs.mapNotNullTo(mutableSetOf()) { it.song.albumId }
         val artistIds = availableSongs.flatMap { it.orderedArtists }.mapTo(mutableSetOf()) { it.id }

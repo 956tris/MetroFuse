@@ -38,7 +38,7 @@ internal suspend fun MusicDatabase.loadOfflineAlbumHeader(
         offlineAlbumHeader(albumId, stored, songs)
     }
 
-private fun offlineAlbumHeader(
+internal fun offlineAlbumHeader(
     albumId: String,
     stored: Album?,
     songs: List<Song>,

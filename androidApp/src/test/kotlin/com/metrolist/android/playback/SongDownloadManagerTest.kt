@@ -50,6 +50,43 @@ import com.russhwolf.settings.Settings as KmpSettings
 @Config(application = Application::class, manifest = Config.NONE, sdk = [33])
 class SongDownloadManagerTest {
     @Test
+    fun downloadedLyricsSurviveOfflineAndDoNotRefetch() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(notificationContext(), MusicDatabase::class.java)
+            .setDriver(AndroidSQLiteDriver()).build()
+        val song = SongItem("saved", "Saved", null, emptyList(), null)
+        val text = "[00:01.50]Saved lyrics"
+        var calls = 0
+        try {
+            kotlinx.coroutines.coroutineScope {
+                val enricher = com.metrolist.shared.storage.DownloadLyricsEnricher(
+                    scope = this,
+                    cachedIds = { database.dao().cachedLyricsIds(it).toSet() },
+                    fetch = {
+                        calls++
+                        database.dao().upsert(com.metrolist.shared.db.entities.LyricsEntity(it.id, text, "fixture"))
+                    },
+                    isDownloaded = { true },
+                    awaitConnection = {},
+                )
+                enricher.enqueue(song)
+                enricher.enqueue(song)
+            }
+            val offline = com.metrolist.shared.storage.DownloadLyricsEnricher(
+                scope = this,
+                cachedIds = { database.dao().cachedLyricsIds(it).toSet() },
+                fetch = { error("Already cached") },
+                isDownloaded = { true },
+                awaitConnection = { error("No network allowed") },
+            )
+            offline.restore(listOf(song))
+            assertEquals(text, database.dao().cachedLyrics(song.id)?.lyrics)
+            assertEquals(1, calls)
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun removedCompletedDownloadStaysCancelledAfterRestartAndAllowsExplicitDownload() =
         runBlocking {
             Settings.replaceSharedForTest(Settings(MapSettings()))
@@ -58,7 +95,7 @@ class SongDownloadManagerTest {
             val audio = AudioCacheManager(context, database)
             val file = File(audio.downloadDirectory(), "removed.opus").apply { writeBytes(ByteArray(2048)) }
             val song = SongItem("removed", "Episode", null, emptyList(), null)
-            Settings.shared.downloadQueueJson = Json.encodeToString(listOf(DownloadRequest(song, DownloadQueueState.COMPLETED, 1)))
+            Settings.shared.downloadQueueJson = Json.encodeToString(listOf(DownloadRequest(song, DownloadQueueState.COMPLETED, System.currentTimeMillis())))
             val manager = SongDownloadManager(context, audio, database)
             try {
                 database.dao().upsert(
@@ -104,7 +141,7 @@ class SongDownloadManagerTest {
             val audio = AudioCacheManager(context, database)
             val song = SongItem("completed", "Song", null, emptyList(), null)
             val file = File(audio.downloadDirectory(), "completed.opus").apply { writeBytes(ByteArray(2048)) }
-            Settings.shared.downloadQueueJson = Json.encodeToString(listOf(DownloadRequest(song, DownloadQueueState.COMPLETED, 1)))
+            Settings.shared.downloadQueueJson = Json.encodeToString(listOf(DownloadRequest(song, DownloadQueueState.COMPLETED, System.currentTimeMillis())))
             val manager = SongDownloadManager(context, audio, database)
             try {
                 database.dao().upsert(
@@ -308,7 +345,7 @@ class SongDownloadManagerTest {
                 assertFalse(manager.hasRunnableDownloads())
                 assertEquals(
                     DownloadQueueState.PAUSED,
-                    Json.decodeFromString<List<DownloadRequest>>(Settings.shared.downloadQueueJson).single().state,
+                    DownloadQueueState.valueOf(database.dao().downloadQueue().single().state),
                 )
                 val notifications = context.getSystemService(NotificationManager::class.java)
                 notifications.cancel(SongDownloadManager.NOTIFICATION_ID)

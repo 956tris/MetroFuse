@@ -128,14 +128,38 @@ internal fun tagMuxedM4a(
 }
 
 private fun m4aMetadataBox(metadata: AudioExportMetadata): ByteArray {
-    fun textTag(
+    fun dataTag(
         type: String,
-        value: String,
-    ): ByteArray = mp4Box(type, mp4Box("data", byteArrayOf(0, 0, 0, 1, 0, 0, 0, 0) + value.encodeToByteArray()))
+        kind: Int,
+        value: ByteArray,
+    ): ByteArray {
+        val data = ByteBuffer.allocate(8 + value.size).putInt(kind).putInt(0).put(value).array()
+        return mp4Box(type, mp4Box("data", data))
+    }
+
+    fun textTag(type: String, value: String): ByteArray = dataTag(type, 1, value.encodeToByteArray())
+
+    fun indexTag(type: String, index: Int): ByteArray =
+        dataTag(type, 0, ByteBuffer.allocate(8).putShort(0).putShort(index.toShort()).putInt(0).array())
 
     val items =
-        textTag("©nam", metadata.title) + textTag("©ART", metadata.artist) +
-            (metadata.album?.takeIf(String::isNotBlank)?.let { textTag("©alb", it) } ?: byteArrayOf())
+        ByteArrayOutputStream()
+            .apply {
+                write(textTag("©nam", metadata.title))
+                write(textTag("©ART", metadata.artist))
+                metadata.album?.takeIf(String::isNotBlank)?.let { write(textTag("©alb", it)) }
+                metadata.albumArtist?.takeIf(String::isNotBlank)?.let { write(textTag("aART", it)) }
+                metadata.trackNumber?.takeIf { it in 1..0xffff }?.let { write(indexTag("trkn", it)) }
+                metadata.discNumber?.takeIf { it in 1..0xffff }?.let { write(indexTag("disk", it)) }
+                metadata.year?.takeIf { it in 1..9999 }?.let { write(textTag("©day", it.toString())) }
+                metadata.artwork?.let { artwork ->
+                    when (artwork.supportedMimeType) {
+                        "image/jpeg" -> write(dataTag("covr", 13, artwork.bytes))
+                        "image/png" -> write(dataTag("covr", 14, artwork.bytes))
+                        else -> Unit
+                    }
+                }
+            }.toByteArray()
     val handler = mp4Box("hdlr", ByteArray(8) + "mdir".encodeToByteArray() + ByteArray(13))
     return mp4Box("udta", mp4Box("meta", ByteArray(4) + handler + mp4Box("ilst", items)))
 }

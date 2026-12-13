@@ -14,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.core.context.GlobalContext
 import timber.log.Timber
@@ -69,7 +68,8 @@ class DownloadService : Service() {
         startId: Int,
         fgsType: Int,
     ) {
-        manager.onServiceUnavailable()
+        serviceScope.cancel()
+        manager.deferTransfers()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -93,7 +93,19 @@ class DownloadService : Service() {
                     manager.resetInterruptedDownloads()
                     var completedStartId = 0
                     do {
-                        while (isActive && manager.processNext()) {
+                        val count = downloadWorkers(this@DownloadService)
+                        if (count == 0) {
+                            manager.deferTransfers()
+                            manager.flushQueue()
+                            synchronized(drainLock) {
+                                drainJob = null
+                                stopSelfResult(latestStartId)
+                            }
+                            return@launch
+                        }
+                        manager.drainAllowed(this@DownloadService, count)
+                        if (manager.hasRunnableDownloads() && downloadWorkers(this@DownloadService) == 0) {
+                            synchronized(drainLock) { drainRequested = true }
                         }
                     } while (
                         synchronized(drainLock) {
@@ -122,7 +134,11 @@ class DownloadService : Service() {
 
         fun start(context: Context): Boolean =
             try {
-                ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java))
+                if (com.metrolist.shared.settings.Settings.shared.offlineMode) {
+                    GlobalContext.get().get<SongDownloadManager>().deferTransfers()
+                } else {
+                    ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java))
+                }
                 true
             } catch (e: RuntimeException) {
                 Timber.tag(TAG).w(e, "foreground download service start deferred")

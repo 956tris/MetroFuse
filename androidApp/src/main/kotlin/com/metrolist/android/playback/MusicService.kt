@@ -156,6 +156,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -880,7 +881,10 @@ class MusicService :
                 snapshotFlow { Settings.shared.enableDiscordIntegration },
                 player.isPlaying,
                 listeningHistory.reportingEnabled,
-            ) { enabled, playing, reporting -> enabled && playing && reporting }
+                PlaybackNetworkStateStore.state.map { it.connected }.distinctUntilChanged(),
+                DiscordRpcManager.accessTokenFlow.map { it != null }.distinctUntilChanged(),
+                ::shouldRefreshDiscordPresence,
+            )
                 .distinctUntilChanged()
                 .collectLatest { enabled ->
                     if (!enabled) {
@@ -976,9 +980,15 @@ class MusicService :
         serviceScope.launch {
             merge(
                 player.currentSong.map { Unit },
-                player.currentPosition.map { Unit },
                 player.isPlaying.map { Unit },
             ).collect { updatePodcastProgress() }
+        }
+        serviceScope.launch {
+            player.currentSong.map { it?.isPodcast == true }.distinctUntilChanged().collectLatest { isPodcast ->
+                if (isPodcast) {
+                    player.currentPosition.map { it / 1_000L }.distinctUntilChanged().collect { updatePodcastProgress() }
+                }
+            }
         }
         serviceScope.launch {
             observeSponsorBlockSkipping(
@@ -1039,7 +1049,35 @@ class MusicService :
         }
 
         serviceScope.launch {
-            PlaybackNetworkStateStore.state.collect { network ->
+            snapshotFlow { Settings.shared.offlineMode }.collectLatest { offline ->
+                if (!offline) return@collectLatest
+                player.cancelNext()
+                val active = player.currentPlaybackResource.value ?: return@collectLatest
+                if (active.networkUrl == null && !active.hasVideo) return@collectLatest
+                val song = player.currentSong.value ?: return@collectLatest
+                val instance = player.currentPlaybackInstanceId
+                val request = player.latestQueuePlaybackRequestId
+                val current = {
+                    Settings.shared.offlineMode && player.currentPlaybackInstanceId == instance &&
+                        player.latestQueuePlaybackRequestId == request && player.currentPlaybackResource.value === active
+                }
+                try {
+                    val saved = streamResolver.resolve(song.id, sourceSong = song)
+                    if (current() && saved.networkUrl == null) {
+                        player.prepareAndPlay(
+                            song, saved, positionMs = player.getRealtimePositionMs(), resumePlayback = player.wantsPlayback,
+                            shouldCommit = current, recoveryPlaybackInstanceId = instance,
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (current()) player.stop()
+                }
+            }
+        }
+        serviceScope.launch {
+            PlaybackNetworkStateStore.state.distinctUntilChangedBy { it.scope to it.connected }.collect { network ->
                 if (network.connected) player.invalidateActiveStreamForNetworkChange()
             }
         }
@@ -1454,6 +1492,7 @@ class MusicService :
 
         val networkFailure = PlaybackNetworkRecovery.handles(failure, failureCategory)
         if (networkFailure) {
+            PlaybackNetworkStateStore.noteNetworkFailure()
             val recovered =
                 PlaybackNetworkRecovery.recover(
                     isCurrent = {
@@ -2427,9 +2466,10 @@ class MusicService :
 
     private fun updatePodcastProgress() {
         if (player.currentPlaybackInstanceId == 0L) return
+        val song = player.currentSong.value
         podcastProgress.update(
-            player.currentSong.value,
-            player.getRealtimePositionMs(),
+            song,
+            if (song?.isPodcast == true) player.getRealtimePositionMs() else 0L,
             player.duration.value,
             player.isPlaying.value,
         )
@@ -3480,10 +3520,14 @@ class MusicService :
     }
 
     private fun syncDiscordState() {
-        if (!externalReportingEnabled || !Settings.shared.enableDiscordIntegration || !player.isPlaying.value) {
-            DiscordRpcManager.clear()
-            return
-        }
+        if (!shouldRefreshDiscordPresence(
+                Settings.shared.enableDiscordIntegration,
+                player.isPlaying.value,
+                externalReportingEnabled,
+                PlaybackNetworkStateStore.current.connected,
+                DiscordRpcManager.accessTokenFlow.value != null,
+            )
+        ) return
 
         val song =
             player.currentSong.value?.let(SongMetadataState::apply) ?: run {

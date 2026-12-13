@@ -40,6 +40,19 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 
 class LyricsPersistenceTest {
+    private var previousSettings: Settings? = null
+
+    @kotlin.test.BeforeTest
+    fun useCleanSettings() {
+        previousSettings = Settings.sharedOverrideForTest()
+        Settings.replaceSharedForTest(Settings(MapSettings()))
+    }
+
+    @kotlin.test.AfterTest
+    fun restoreSettings() {
+        Settings.replaceSharedForTest(previousSettings)
+    }
+
     @Test
     fun retiredProviderLyricsStillLoadFromTheDatabase() =
         runBlocking {

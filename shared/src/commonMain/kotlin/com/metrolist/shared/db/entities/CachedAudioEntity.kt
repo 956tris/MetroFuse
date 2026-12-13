@@ -5,10 +5,15 @@
 
 package com.metrolist.shared.db.entities
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Entity
+import androidx.room3.Index
 import androidx.room3.PrimaryKey
 
-@Entity(tableName = "cached_audio")
+@Entity(
+    tableName = "cached_audio",
+    indices = [Index(value = ["kind", "lastAccessedAt"]), Index(value = ["kind", "cachedAt"])],
+)
 data class CachedAudioEntity(
     @PrimaryKey val songId: String,
     val title: String,
@@ -22,6 +27,7 @@ data class CachedAudioEntity(
     val lastAccessedAt: Long,
     val cacheLocation: String,
     val kind: String = KIND_CACHE,
+    @ColumnInfo(defaultValue = "0") val autoMix: Boolean = false,
 )
 
 const val KIND_CACHE = "CACHE"

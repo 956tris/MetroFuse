@@ -6,6 +6,22 @@
 # without the private R8 mapping. Shrinking and optimization stay enabled.
 -dontobfuscate
 
+# WorkManager uses Room 2 to reflectively construct its generated database.
+# Room 2 consumer rules keep the class but do not preserve its constructor.
+-keep class androidx.work.impl.WorkDatabase_Impl {
+    public <init>();
+}
+
+# WorkManager instantiates these workers by their persisted class names.
+-keep class com.metrolist.android.playback.DownloadRecoveryWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+    public java.lang.Object doWork(kotlin.coroutines.Continuation);
+}
+-keep class com.metrolist.android.playback.SmartMixWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+    public java.lang.Object doWork(kotlin.coroutines.Continuation);
+}
+
 # Native plugin ABI rules are shared with desktop in plugin-sdk/native-host-api.pro.
 
 # JNI calls private QuickJS callbacks and creates these objects directly.

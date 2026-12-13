@@ -12,6 +12,7 @@
 package com.metrolist.shared.deviceconnect
 
 import androidx.compose.runtime.snapshotFlow
+import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.Logger
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
@@ -83,15 +84,18 @@ class DeviceConnectManager
         private val localAddressProvider: () -> Set<String> = { getLocalIpV4Addresses().toSet() },
         private val pairingTimeSource: TimeSource = TimeSource.Monotonic,
         dispatcher: CoroutineDispatcher = Dispatchers.Default,
+        private val downloadManifestsEnabled: Boolean = false,
     ) {
         constructor(
             serverPort: Int = 0,
             localDeviceType: DeviceConnectDeviceType = DeviceConnectDeviceType.UNKNOWN,
+            downloadManifestsEnabled: Boolean = false,
         ) : this(
             Settings.shared,
             AccountIdentity::snapshot,
             { buildLocalDeviceInfo(localDeviceType) },
             requestedServerPort = serverPort,
+            downloadManifestsEnabled = downloadManifestsEnabled,
         )
 
         enum class PeerState {
@@ -149,6 +153,13 @@ class DeviceConnectManager
             val pairingRequests: List<PairingRequest> = emptyList(),
             val pairedDevices: List<PairedDevice> = emptyList(),
             val log: List<LogEntry> = emptyList(),
+            val downloadManifestPeerIds: Set<String> = emptySet(),
+            val downloadOffers: List<DeviceDownloadOffer> = emptyList(),
+        )
+
+        private data class PendingDownloadOffer(
+            val summary: DeviceDownloadOffer,
+            val manifest: DeviceDownloadManifest,
         )
 
         private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -166,6 +177,7 @@ class DeviceConnectManager
 
         // Keyed by connectionId for live links. Guarded by [stateMutex].
         private val connections = mutableMapOf<String, PeerSession>()
+        private val pendingDownloadOffers = mutableMapOf<String, PendingDownloadOffer>()
         private val pairStore = DevicePairStore(settings)
         private val pairStoreMutex = Mutex()
 
@@ -344,8 +356,11 @@ class DeviceConnectManager
                             localAddress = "",
                             requiresPermission = false,
                             pairingRequests = emptyList(),
+                            downloadManifestPeerIds = emptySet(),
+                            downloadOffers = emptyList(),
                         )
                     playbackPeers.clear()
+                    pendingDownloadOffers.clear()
                     connections.values.toList().also { connections.clear() }
                 }
             stopDiscovery()
@@ -458,6 +473,49 @@ class DeviceConnectManager
                     connections.values.firstOrNull { it.device.id == deviceId && it.supportsPlayback() }
                 } ?: return false
             return session.queuePlayback(message)
+        }
+
+        suspend fun sendDownloadManifest(
+            deviceId: String,
+            songs: List<SongItem>,
+        ): DeviceDownloadManifestSendResult {
+            val session =
+                stateMutex.withLock {
+                    connections.values.firstOrNull { it.device.id == deviceId && it.supportsDownloadManifests() }
+                } ?: return DeviceDownloadManifestSendResult.UNAVAILABLE
+            val tracks =
+                songs
+                    .asSequence()
+                    .mapNotNull(::portableDownloadTrack)
+                    .distinctBy(DeviceDownloadTrack::id)
+                    .take(DEVICE_CONNECT_MAX_MANIFEST_TRACKS + 1)
+                    .toList()
+            if (tracks.isEmpty()) return DeviceDownloadManifestSendResult.EMPTY
+            if (tracks.size > DEVICE_CONNECT_MAX_MANIFEST_TRACKS) return DeviceDownloadManifestSendResult.TOO_LARGE
+            val bytes = DcJson.encodeToString(DeviceDownloadManifest(tracks)).encodeToByteArray()
+            if (bytes.size > DEVICE_CONNECT_MAX_DOWNLOAD_MANIFEST_BYTES) return DeviceDownloadManifestSendResult.TOO_LARGE
+            return if (session.sendDownloadManifest(bytes)) {
+                DeviceDownloadManifestSendResult.SENT
+            } else {
+                DeviceDownloadManifestSendResult.UNAVAILABLE
+            }
+        }
+
+        /** Claims one offer after the user explicitly accepts it. Receipt alone never queues anything. */
+        suspend fun acceptDownloadOffer(offerId: String): List<SongItem>? =
+            stateMutex.withLock {
+                val (sessionId, offer) = pendingDownloadOffers.entries.firstOrNull { it.value.summary.id == offerId } ?: return@withLock null
+                val session = connections[sessionId]
+                if (session?.authorizesDownloadManifest() != true) return@withLock null
+                pendingDownloadOffers.remove(sessionId)
+                rebuildPeers()
+                offer.manifest.tracks.map(DeviceDownloadTrack::toSongItem)
+            }
+
+        suspend fun dismissDownloadOffer(offerId: String) {
+            stateMutex.withLock {
+                if (pendingDownloadOffers.entries.removeAll { it.value.summary.id == offerId }) rebuildPeers()
+            }
         }
 
         fun approvePairing(requestId: String) {
@@ -1222,13 +1280,22 @@ class DeviceConnectManager
             @Volatile private var intentionalClosure = false
 
             @Volatile private var playbackVersion = 0
+            @Volatile private var downloadManifestVersion = 0
             private val playbackAssembler = DeviceConnectPlaybackAssembler()
+            private val downloadManifestAssembler = DeviceConnectPlaybackAssembler()
             private val playbackReceiveMutex = Mutex()
             private var playbackTimeoutJob: Job? = null
 
             fun supportsPlayback(): Boolean =
                 !closing && device.state == PeerState.CONNECTED &&
                     advertisedPlaybackVersion == DEVICE_CONNECT_PLAYBACK_VERSION && playbackVersion == DEVICE_CONNECT_PLAYBACK_VERSION
+
+            fun supportsDownloadManifests(): Boolean =
+                downloadManifestsEnabled && !closing && device.state == PeerState.CONNECTED &&
+                    downloadManifestVersion == DEVICE_CONNECT_DOWNLOAD_MANIFEST_VERSION
+
+            fun authorizesDownloadManifest(): Boolean =
+                supportsDownloadManifests() && peerIdentity != null && ensureSessionIdentityCurrent()
 
             private val logTag: String
                 get() = "[$connectionId]"
@@ -1417,7 +1484,7 @@ class DeviceConnectManager
                     }
 
                     is PlaybackChunkPayload -> {
-                        onPlaybackChunk(payload)
+                        if (wire.type == DcMessageTypes.DOWNLOAD_MANIFEST) onDownloadManifestChunk(payload) else onPlaybackChunk(payload)
                     }
 
                     is PingPayload -> {
@@ -2143,6 +2210,8 @@ class DeviceConnectManager
                 }
                 stateMutex.withLock {
                     playbackVersion = payload.playbackVersion
+                    downloadManifestVersion = payload.downloadManifestVersion
+                    rebuildPeers()
                     if (supportsPlayback()) {
                         playbackPeers.add(device.id)
                         remote.onPeerConnected(
@@ -2212,6 +2281,52 @@ class DeviceConnectManager
                 }
             }
 
+            private suspend fun onDownloadManifestChunk(chunk: PlaybackChunkPayload) {
+                if (!authorizesDownloadManifest() || chunk.totalBytes !in 1..DEVICE_CONNECT_MAX_DOWNLOAD_MANIFEST_BYTES) {
+                    protocolViolation("download manifest outside negotiated limits")
+                    return
+                }
+                val manifest =
+                    try {
+                        val bytes = downloadManifestAssembler.accept(chunk, nowMs()) ?: return
+                        DcJson.decodeFromString<DeviceDownloadManifest>(bytes.decodeToString(throwOnInvalidSequence = true)).also { decoded ->
+                            require(decoded.tracks.size in 1..DEVICE_CONNECT_MAX_MANIFEST_TRACKS)
+                            require(decoded.tracks.all(DeviceDownloadTrack::isValid))
+                            require(decoded.tracks.distinctBy(DeviceDownloadTrack::id).size == decoded.tracks.size)
+                        }
+                    } catch (_: Exception) {
+                        downloadManifestAssembler.clear()
+                        protocolViolation("invalid download manifest")
+                        return
+                    }
+                stateMutex.withLock {
+                    if (connections[connectionId] !== this@PeerSession || !authorizesDownloadManifest()) return@withLock
+                    pendingDownloadOffers[connectionId] =
+                        PendingDownloadOffer(
+                            DeviceDownloadOffer("$connectionId:${chunk.messageId}", device.name, manifest.tracks.size),
+                            manifest,
+                        )
+                    rebuildPeers()
+                }
+            }
+
+            suspend fun sendDownloadManifest(bytes: ByteArray): Boolean {
+                if (!authorizesDownloadManifest()) return false
+                return try {
+                    sendMutex.withLock {
+                        for (chunk in chunkDeviceConnectPlayback(bytes)) {
+                            if (!authorizesDownloadManifest()) return false
+                            sendEncryptedLocked(DcMessageTypes.DOWNLOAD_MANIFEST, DcJson.encodeToString(chunk))
+                        }
+                    }
+                    true
+                } catch (_: Exception) {
+                    close()
+                    currentCoroutineContext().ensureActive()
+                    false
+                }
+            }
+
             private suspend fun onPing(payload: PingPayload) {
                 sendPostAuthEncrypted(DcMessageTypes.PONG, PongPayload(payload.t))
             }
@@ -2239,6 +2354,7 @@ class DeviceConnectManager
                         playbackVersion = advertisedPlaybackVersion,
                         supportsPlaybackClock = supportsPlaybackClock,
                         supportsPlaybackPitch = supportsPlaybackPitch,
+                        downloadManifestVersion = if (downloadManifestsEnabled) DEVICE_CONNECT_DOWNLOAD_MANIFEST_VERSION else 0,
                     ),
                 )
             }
@@ -2335,6 +2451,7 @@ class DeviceConnectManager
                 playbackOutbox.close()
                 playbackTimeoutJob?.cancel()
                 playbackReceiveMutex.withLock { playbackAssembler.clear() }
+                downloadManifestAssembler.clear()
                 pairingMutex.withLock { rollbackUnconfirmedPair() }
                 logInfo("$logTag session closed.")
                 val id = device.id
@@ -2347,6 +2464,7 @@ class DeviceConnectManager
                     releaseIncomingAdmission()
                     if (device.state != PeerState.CONNECTED) discoveredEndpoints.failed(id, device.host, device.port)
                     connections.remove(connectionId)
+                    pendingDownloadOffers.remove(connectionId)
                     val connectedSession =
                         connections.values.firstOrNull {
                             it.device.id == id && it.device.state == PeerState.CONNECTED && !it.closing
@@ -2584,6 +2702,7 @@ class DeviceConnectManager
                     if (current == previous || previous == null) return@withLock emptyList()
                     changed = true
                     playbackPeers.clear()
+                    pendingDownloadOffers.clear()
 
                     peerById.entries
                         .filter { it.value.state == PeerState.ACCOUNT_MISMATCH || it.value.state == PeerState.ACCOUNT_UNRESOLVED }
@@ -2600,7 +2719,14 @@ class DeviceConnectManager
         }
 
         private fun rebuildPeers() {
-            _state.value = _state.value.copy(peers = peerById.values.toList())
+            val current = _state.value
+            _state.value =
+                current.copy(
+                    peers = peerById.values.toList(),
+                    downloadManifestPeerIds =
+                        connections.values.filter { it.supportsDownloadManifests() }.mapTo(mutableSetOf()) { it.device.id },
+                    downloadOffers = pendingDownloadOffers.values.map { it.summary },
+                )
         }
 
         private fun logDebug(msg: String) = log(LogLevel.DEBUG, msg, null)

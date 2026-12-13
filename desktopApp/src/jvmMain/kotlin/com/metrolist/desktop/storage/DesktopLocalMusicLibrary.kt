@@ -3,6 +3,7 @@ package com.metrolist.desktop.storage
 import com.metrolist.desktop.utils.AppLogger
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.local.LocalLibraryImporter
+import com.metrolist.shared.local.LocalMusicScanFilters
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.OsUtil
@@ -17,7 +18,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,7 +27,6 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.net.URI
 import java.nio.file.Files
-import kotlin.math.abs
 
 internal data class DesktopLocalMusicState(
     val folders: List<File> = emptyList(),
@@ -39,7 +38,6 @@ internal data class DesktopLocalMusicState(
 internal object DesktopLocalMusicLibrary {
     private val mutableState = MutableStateFlow(DesktopLocalMusicState())
     val state = mutableState.asStateFlow()
-    private var database: MusicDatabase? = null
     private var importer: LocalLibraryImporter? = null
     private var scope: CoroutineScope? = null
     private var scanJob: Job? = null
@@ -51,7 +49,6 @@ internal object DesktopLocalMusicLibrary {
         autoScan: Boolean = false,
     ) {
         if (importer != null) return
-        this.database = database
         importer = LocalLibraryImporter(database)
         this.scope = scope
         try {
@@ -104,7 +101,7 @@ internal object DesktopLocalMusicLibrary {
         mutableState.update { it.copy(folders = normalized) }
     }
 
-    fun scan() = scan(incremental = true)
+    fun scan() = scan(incremental = false)
 
     fun scan(incremental: Boolean) {
         if (scanJob?.isActive == true) return
@@ -115,31 +112,36 @@ internal object DesktopLocalMusicLibrary {
         scanJob =
             scope.launch(Dispatchers.IO) {
                 try {
+                    val existing = importer.scanEntries()
                     val existingModified =
                         if (incremental) {
-                            database
-                                ?.dao()
-                                ?.allSongs()
-                                ?.first()
-                                .orEmpty()
+                            existing
                                 .asSequence()
-                                .filter { it.song.isLocal }
+                                .filterNot { it.isUnavailable }
                                 .mapNotNull { entry ->
-                                    val modified = entry.song.dateModified?.toInstant(TimeZone.UTC)?.toEpochMilliseconds()
+                                    val modified = entry.dateModified?.toInstant(TimeZone.UTC)?.toEpochMilliseconds()
                                         ?: return@mapNotNull null
                                     entry.id to modified
                                 }.toMap()
                         } else {
                             emptyMap()
                         }
+                    val settings = Settings.shared
+                    val filters =
+                        LocalMusicScanFilters(
+                            settings.localMusicIncludeFolders,
+                            settings.localMusicExcludeFolders,
+                            settings.localMusicMinDurationSeconds.coerceAtLeast(0),
+                            ignoreCase = OsUtil.isWindows,
+                        )
                     val result =
-                        DesktopLocalMusicScanner().scan(state.value.folders) { uri, lastModified ->
-                            val saved = existingModified[uri] ?: return@scan false
-                            lastModified > 0L && abs(saved - lastModified) < 2_000L
-                        }
-                    if (result.tracks.isNotEmpty()) {
-                        result.tracks.chunked(200).forEach { importer.importTracks(it) }
-                    }
+                        DesktopLocalMusicScanner()
+                            .scan(state.value.folders, filters.minimumDurationSeconds, filters::includesFolder) { uri, lastModified ->
+                                val saved = existingModified[uri] ?: return@scan false
+                                lastModified > 0L && saved == lastModified
+                            }
+                    val missing = result.confirmedMissingFiles(existing.filterNot { it.isUnavailable }.map { it.id }, filters::includesFolder)
+                    importer.importTracks(result.tracks, missing)
                     mutableState.update {
                         it.copy(
                             foundTracks = result.tracks.size + result.skippedUnchangedCount,

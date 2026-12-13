@@ -33,10 +33,11 @@ internal class DesktopStartup {
         if (frame.complete(Unit)) trace(if (backendReady) "app-frame" else "shell-frame")
     }
 
-    fun trace(stage: String) {
+    fun trace(stage: String, detail: String = "") {
         if (traceEnabled) {
+            val suffix = if (detail.isEmpty()) "" else " $detail"
             println(
-                "[Startup] stage=$stage pid=${ProcessHandle.current().pid()} uptimeMs=${ManagementFactory.getRuntimeMXBean().uptime}",
+                "[Startup] stage=$stage pid=${ProcessHandle.current().pid()} uptimeMs=${ManagementFactory.getRuntimeMXBean().uptime}$suffix",
             )
         }
     }

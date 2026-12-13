@@ -211,7 +211,7 @@ class AudioRangeRetryTest {
                         val range = chain.request().header("Range")
                         if (range != null) {
                             attempts.getOrPut(range) { AtomicInteger() }.incrementAndGet()
-                            val temp = File(RuntimeEnvironment.getApplication().filesDir, "downloads/range-retry.tmp")
+                            val temp = DownloadParts(File(RuntimeEnvironment.getApplication().filesDir, "download-parts"), "range-retry").file
                             synchronized(attempts) {
                                 if (temp.isFile) {
                                     check(temp.delete())
@@ -239,6 +239,55 @@ class AudioRangeRetryTest {
                 assertTrue(attempts.values.all { it.get() == 1 })
             }
         }
+
+    @Test
+    fun restoredDownloadRequestsOnlyTheMissingRange() = runBlocking {
+        val audio = ByteArray(2 * CHUNK_BYTES) { (it % 251).toByte() }
+        val requests = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += checkNotNull(request.header("Range"))
+            assertEquals("\"revision\"", request.header("If-Range"))
+            response(request, 206, audio.copyOfRange(CHUNK_BYTES, audio.size).toResponseBody())
+                .newBuilder()
+                .header("Content-Range", "bytes $CHUNK_BYTES-${audio.lastIndex}/${audio.size}")
+                .header("ETag", "\"revision\"")
+                .build()
+        }.build()
+        withManager(client, audio.size) { manager, database, song, resource ->
+            val directory = File(RuntimeEnvironment.getApplication().filesDir, "download-parts")
+            val parts = DownloadParts(directory, song.id)
+            parts.restore(resource, audio.size.toLong(), CHUNK_BYTES.toLong())
+            parts.file.writeBytes(audio.copyOf().apply { fill(0, CHUNK_BYTES) })
+            parts.record(0, "\"revision\"")
+            manager.downloadSong(song, resource)
+            assertEquals(listOf("bytes=$CHUNK_BYTES-${audio.lastIndex}"), requests)
+            assertArrayEquals(audio, File(checkNotNull(database.dao().cachedAudio(song.id)).filePath).readBytes())
+            assertTrue(!parts.file.exists())
+        }
+    }
+
+    @Test
+    fun loopbackOnlyAndLocalFileCopyAreSupported() = runBlocking {
+        val bytes = ByteArray(2048) { it.toByte() }
+        withManager(OkHttpClient(), bytes.size) { manager, database, song, resource ->
+            for (url in listOf("http://127.0.0.1:1234/a", "http://localhost:4567/a")) {
+                requireDownloadableAudioResource(resource.copy(url = url))
+            }
+            for (url in listOf("http://example.org/a", "http://localhost.example.org/a", "http://127.0.0.1@remote/a", "file://host/a")) {
+                assertTrue(runCatching { requireDownloadableAudioResource(resource.copy(url = url)) }.isFailure)
+            }
+            val source = File(RuntimeEnvironment.getApplication().cacheDir, "source file.mp3")
+            source.writeBytes(bytes)
+            try {
+                manager.downloadSong(song, resource.copy(url = "file://${source.toURI().rawPath}"))
+                assertArrayEquals(bytes, File(checkNotNull(database.dao().cachedAudio(song.id)).filePath).readBytes())
+                assertArrayEquals(bytes, source.readBytes())
+            } finally {
+                source.delete()
+            }
+        }
+    }
 
     private suspend fun withManager(
         client: OkHttpClient,

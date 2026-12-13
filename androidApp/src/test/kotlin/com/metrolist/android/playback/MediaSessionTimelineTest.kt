@@ -125,6 +125,20 @@ class MediaSessionTimelineTest {
     }
 
     @Test
+    fun `timeline cache rebuilds when connectivity changes`() {
+        val song = SongItem(id = "song", title = "Song", artists = emptyList(), album = null, thumbnail = null)
+        val entries = listOf(MusicQueueEntry(4, song))
+        var connected = true
+        val cache = MediaSessionTimelineCache(networkConnected = { connected })
+        val online = cache.get(entries, 0, 10_000, true)
+
+        connected = false
+        val offline = cache.get(entries, 0, 10_000, true)
+        assertNotSame(online, offline)
+        assertSame(offline, cache.get(entries, 0, 10_000, true))
+    }
+
+    @Test
     fun `timeline cache retains and replaces the current song fallback without changing occurrence identity`() {
         val song = SongItem(id = "fallback", title = "Original", artists = emptyList(), album = null, thumbnail = null)
         val cache = MediaSessionTimelineCache()

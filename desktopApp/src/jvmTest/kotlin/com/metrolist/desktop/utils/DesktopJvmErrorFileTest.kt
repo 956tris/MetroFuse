@@ -5,9 +5,18 @@ import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DesktopJvmErrorFileTest {
+    @Test
+    fun recognizesTheConfiguredErrorFileWithEquivalentPathSegments() {
+        val directory = File("isolated profile #", "state/metrolist/logs")
+        val alias = File(directory, "nested/../hs_err_pid%p.log").absolutePath
+
+        assertTrue(matchesJvmErrorFile(directory, alias))
+        assertFalse(matchesJvmErrorFile(directory, File(directory, "hs_err_pid-other.log").absolutePath))
+    }
     @Test
     fun childJvmUsesTheLogDirectoryDespitePackagedDefaults() {
         val temporary = Files.createTempDirectory("jvm-error-file").toFile()

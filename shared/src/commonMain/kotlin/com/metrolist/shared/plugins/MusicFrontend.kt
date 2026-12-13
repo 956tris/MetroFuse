@@ -39,15 +39,22 @@ fun String.toHomeSelection(): HomeSelection =
     }
 
 fun effectiveHomeSelection(): HomeSelection =
-    Settings.shared.musicFrontendOwner
-        .toHomeSelection()
-        .available(PluginServicesStore.frontends.value)
+    if (Settings.shared.offlineMode) {
+        HomeSelection.Offline
+    } else {
+        Settings.shared.musicFrontendOwner
+            .toHomeSelection()
+            .available(PluginServicesStore.frontends.value)
+    }
 
 fun effectiveMusicFrontendOwner(): String = (effectiveHomeSelection() as? HomeSelection.Plugin)?.pluginId.orEmpty()
 
 fun musicFrontendOwnerChanges(): Flow<String> =
-    combine(snapshotFlow { Settings.shared.musicFrontendOwner }, PluginServicesStore.frontends) { saved, frontends ->
-        (saved.toHomeSelection().available(frontends) as? HomeSelection.Plugin)?.pluginId.orEmpty()
+    combine(
+        snapshotFlow { Settings.shared.offlineMode to Settings.shared.musicFrontendOwner },
+        PluginServicesStore.frontends,
+    ) { (offline, saved), frontends ->
+        if (offline) "" else (saved.toHomeSelection().available(frontends) as? HomeSelection.Plugin)?.pluginId.orEmpty()
     }.distinctUntilChanged()
 
 fun selectHomeSource(selection: HomeSelection) {

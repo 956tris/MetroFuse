@@ -1,5 +1,6 @@
 package com.metrolist.shared.network
 
+import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.youtube.playback.ExtractionHttpCooldown
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
 import com.metrolist.shared.youtube.playback.PlaybackEventLog
@@ -25,17 +26,24 @@ actual val sharedHttpTransportHandlesFailures = true
 
 actual fun Throwable.isHttpTransportException(): Boolean = this is IOException
 
+private class OfflineRequest : IOException("Offline mode is enabled")
+
 val sharedOkHttpClient: OkHttpClient by lazy {
     OkHttpClient
         .Builder()
         .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+        // Application interceptors run before DNS, sockets and redirects.
+        .addInterceptor { chain ->
+            if (Settings.shared.offlineMode) throw OfflineRequest()
+            chain.proceed(chain.request())
+        }
         .eventListenerFactory {
             object : EventListener() {
                 override fun callFailed(
                     call: Call,
                     ioe: IOException,
                 ) {
-                    if (!shouldLogHttpCallFailure(call.isCanceled(), ioe)) return
+                    if (ioe is OfflineRequest || !shouldLogHttpCallFailure(call.isCanceled(), ioe)) return
                     PlaybackEventLog.error(
                         PlaybackEventKind.NETWORK,
                         "HttpClient",

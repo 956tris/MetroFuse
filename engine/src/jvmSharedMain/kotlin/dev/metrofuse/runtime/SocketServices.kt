@@ -262,10 +262,13 @@ internal class PluginSockets(
             Unit
         }
 
+    fun disconnect(): Unit =
+        synchronized(lock) { entries.keys.toList().forEach(::close) }
+
     override fun close() =
         synchronized(lock) {
             closed = true
-            entries.keys.toList().forEach(::close)
+            disconnect()
             if (client.isInitialized()) {
                 client.value.dispatcher.cancelAll()
                 client.value.connectionPool.evictAll()

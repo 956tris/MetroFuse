@@ -64,6 +64,9 @@ class OfflineLibraryTest {
                     }
                 }
                 awaitSongs(expected)
+                val missing = tracks[1].copy(id = "file:///Music/missing.wav", title = "Missing local file", isUnavailable = true)
+                database.dao().insert(missing)
+                assertEquals(expected, model.loadLocalItems(database).filterIsInstance<SongItem>().map { it.id }.toSet())
                 val search =
                     SearchViewModel(
                         CoroutineScope(coroutineContext + job),

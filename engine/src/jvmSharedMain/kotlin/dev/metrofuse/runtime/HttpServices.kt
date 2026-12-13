@@ -31,9 +31,13 @@ class HostPluginNetwork :
             .followSslRedirects(false)
             .build()
 
-    override fun close() {
+    internal fun cancelRequests() {
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
+    }
+
+    override fun close() {
+        cancelRequests()
         client.dispatcher.executorService.shutdown()
     }
 

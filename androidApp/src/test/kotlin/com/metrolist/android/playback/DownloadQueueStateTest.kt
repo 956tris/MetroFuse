@@ -26,6 +26,20 @@ import java.io.IOException
 
 class DownloadQueueStateTest {
     @Test
+    fun drainUsesBoundedWorkersAndWaitsForAllOfThem() = kotlinx.coroutines.runBlocking {
+        val entered = java.util.concurrent.atomic.AtomicInteger()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        kotlinx.coroutines.withTimeout(5000) {
+            drainDownloadBatch(3) {
+                if (entered.incrementAndGet() == 3) release.complete(Unit)
+                release.await()
+                false
+            }
+        }
+        assertEquals(3, entered.get())
+    }
+
+    @Test
     fun unavailableRowsAreExcludedFromDirectAndTrackedPlaylistDownloads() {
         val unavailable = song("unavailable").copy(isUnavailable = true)
         val playable = song("playable")
@@ -501,8 +515,8 @@ class DownloadQueueStateTest {
         val restored = Json.decodeFromString<List<DownloadRequest>>(Json.encodeToString(paused))
         val resumed = changeDownloadQueueState(restored, "active", DownloadQueueState.QUEUED)
         assertEquals(DownloadQueueState.QUEUED, resumed[0].state)
-        assertEquals(0L, resumed[0].downloadedBytes)
-        assertNull(resumed[0].totalBytes)
+        assertEquals(50L, resumed[0].downloadedBytes)
+        assertEquals(100L, resumed[0].totalBytes)
         assertEquals(queue.drop(1), resumed.drop(1))
         val allPaused = changeDownloadQueueState(queue, null, DownloadQueueState.PAUSED)
         assertEquals(listOf(DownloadQueueState.PAUSED, DownloadQueueState.PAUSED), allPaused.take(2).map { it.state })
@@ -513,7 +527,7 @@ class DownloadQueueStateTest {
     }
 
     @Test
-    fun individualRetryClearsStaleProgressWithoutRequeueingOtherFailures() {
+    fun individualRetryRetainsProgressWithoutRequeueingOtherFailures() {
         val failure =
             DownloadRequest(
                 song("failed"),
@@ -528,8 +542,8 @@ class DownloadQueueStateTest {
             listOf(failure, failure.copy(song = song("other")), failure.copy(song = song("paused"), state = DownloadQueueState.PAUSED))
         val retried = retryDownloadQueue(queue, "failed")
         assertEquals(DownloadQueueState.QUEUED, retried[0].state)
-        assertEquals(0L, retried[0].downloadedBytes)
-        assertNull(retried[0].totalBytes)
+        assertEquals(50L, retried[0].downloadedBytes)
+        assertEquals(100L, retried[0].totalBytes)
         assertNull(retried[0].lastError)
         assertEquals(2, retried[0].attemptCount)
         assertEquals(queue.drop(1), retried.drop(1))

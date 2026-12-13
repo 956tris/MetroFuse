@@ -36,6 +36,8 @@ class GlobalPlaybackNetworkMonitor(
                         network,
                         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
                         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                        capabilities.linkDownstreamBandwidthKbps in 1..768,
                     )
                 ) {
                     publish()
@@ -129,6 +131,8 @@ class GlobalPlaybackNetworkMonitor(
                         network,
                         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
                         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                        capabilities.linkDownstreamBandwidthKbps in 1..768,
                     )
                 }
             }
@@ -151,7 +155,7 @@ class GlobalPlaybackNetworkMonitor(
                             .joinToString("") { byte -> "%02x".format(byte) }
                     "network-$digest"
                 }
-            PlaybackNetworkStateAdapter.publish(scope, state.connected, state.isCellular)
+            PlaybackNetworkStateAdapter.publish(scope, state.connected, state.isCellular, state.isMetered, state.lowBandwidth)
         }
 }
 
@@ -162,6 +166,10 @@ internal class DefaultPlaybackNetworkState<T> {
     private var blocked = false
     var isCellular = false
         private set
+    var isMetered = false
+        private set
+    var lowBandwidth = false
+        private set
     val connected: Boolean get() = network != null && internet && !blocked
 
     fun available(value: T) {
@@ -170,17 +178,23 @@ internal class DefaultPlaybackNetworkState<T> {
         internet = false
         blocked = false
         isCellular = false
+        isMetered = false
+        lowBandwidth = false
     }
 
     fun capabilities(
         value: T,
         hasInternet: Boolean,
         isCellular: Boolean = false,
+        isMetered: Boolean = false,
+        lowBandwidth: Boolean = false,
     ): Boolean {
         if (network != value) return false
         // Android validation probes can fail even when YouTube is reachable.
         internet = hasInternet
         this.isCellular = isCellular
+        this.isMetered = isMetered
+        this.lowBandwidth = lowBandwidth
         return true
     }
 
@@ -199,6 +213,8 @@ internal class DefaultPlaybackNetworkState<T> {
         internet = false
         blocked = false
         isCellular = false
+        isMetered = false
+        lowBandwidth = false
         return true
     }
 }

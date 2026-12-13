@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal class DownloadQueuePersistence(
     scope: CoroutineScope,
-    private val write: (List<DownloadRequest>) -> Unit,
+    private val write: suspend (List<DownloadRequest>) -> Unit,
 ) {
     private val pending = AtomicReference<List<DownloadRequest>?>(null)
     private val changes = Channel<Unit>(Channel.CONFLATED)

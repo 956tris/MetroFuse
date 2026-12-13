@@ -201,19 +201,21 @@ class DownloadedArtworkTest {
             failArtwork = true
             manager.repairDownloadedArtwork()
             assertFalse(artwork.file(url).exists())
-            assertEquals(2, imageRequests)
+            assertEquals(1, imageRequests)
             failArtwork = false
             manager.repairDownloadedArtwork()
             assertTrue(artwork.file(url).length() > 0)
-            assertEquals(3, imageRequests)
+            assertEquals(2, imageRequests)
             manager.repairDownloadedArtwork()
-            assertEquals(3, imageRequests)
+            assertEquals(2, imageRequests)
             assertTrue(manager.removeDownload("first"))
+            manager.awaitDownloadedArtworkCleanup()
             assertTrue(artwork.file(url).exists())
             assertTrue(manager.removeDownload("second"))
+            manager.awaitDownloadedArtworkCleanup()
             assertFalse(artwork.file(url).exists())
             manager.repairDownloadedArtwork()
-            assertEquals(3, imageRequests)
+            assertEquals(2, imageRequests)
             assertEquals(0, audioRequests)
         }
 

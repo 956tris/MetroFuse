@@ -4,16 +4,42 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.ThreadLocalRandom
+import kotlin.io.encoding.Base64
 
 internal data class AudioExportMetadata(
     val title: String,
     val artist: String,
     val album: String?,
+    val albumArtist: String? = null,
+    val trackNumber: Int? = null,
+    val discNumber: Int? = null,
+    val year: Int? = null,
+    val artwork: AudioExportArtwork? = null,
 )
+
+internal data class AudioExportArtwork(
+    val mimeType: String,
+    val bytes: ByteArray,
+    val width: Int,
+    val height: Int,
+) {
+    val supportedMimeType: String?
+        get() {
+            if (bytes.size !in 1..MAX_EXPORT_ARTWORK_BYTES || width <= 0 || height <= 0) return null
+            return when (mimeType.substringBefore(';').trim().lowercase()) {
+                "image/jpeg", "image/jpg" -> "image/jpeg".takeIf { bytes.startsWith(JPEG_SIGNATURE) }
+                "image/png" -> "image/png".takeIf { bytes.startsWith(PNG_SIGNATURE) }
+                else -> null
+            }
+        }
+}
+
+internal const val MAX_EXPORT_ARTWORK_BYTES = 2 * 1024 * 1024
 
 internal fun prepareStoredAudio(
     source: File,
@@ -108,6 +134,11 @@ internal fun opusTagsPacket(metadata: AudioExportMetadata): ByteArray {
             add("TITLE=${metadata.title}")
             add("ARTIST=${metadata.artist}")
             metadata.album?.takeIf(String::isNotBlank)?.let { add("ALBUM=$it") }
+            metadata.albumArtist?.takeIf(String::isNotBlank)?.let { add("ALBUMARTIST=$it") }
+            metadata.trackNumber?.takeIf { it > 0 }?.let { add("TRACKNUMBER=$it") }
+            metadata.discNumber?.takeIf { it > 0 }?.let { add("DISCNUMBER=$it") }
+            metadata.year?.takeIf { it in 1..9999 }?.let { add("DATE=$it") }
+            metadata.artwork?.toOpusPictureComment()?.let(::add)
         }.map(String::encodeToByteArray)
     return ByteArrayOutputStream()
         .apply {
@@ -122,7 +153,25 @@ internal fun opusTagsPacket(metadata: AudioExportMetadata): ByteArray {
         }.toByteArray()
 }
 
-private class OggPageWriter(
+private fun AudioExportArtwork.toOpusPictureComment(): String? {
+    val type = supportedMimeType?.encodeToByteArray() ?: return null
+    val block = ByteArrayOutputStream(type.size + bytes.size + 32)
+    DataOutputStream(block).apply {
+        writeInt(3) // Front cover
+        writeInt(type.size)
+        write(type)
+        writeInt(0) // No description
+        writeInt(width)
+        writeInt(height)
+        writeInt(0) // Color depth is unspecified
+        writeInt(0) // No indexed palette
+        writeInt(bytes.size)
+        write(bytes)
+    }
+    return "METADATA_BLOCK_PICTURE=${Base64.encode(block.toByteArray())}"
+}
+
+internal class OggPageWriter(
     private val output: OutputStream,
     private val serialNumber: Int = ThreadLocalRandom.current().nextInt(),
 ) {
@@ -134,22 +183,42 @@ private class OggPageWriter(
         beginningOfStream: Boolean = false,
         endOfStream: Boolean = false,
     ) {
-        require(packet.size < MAX_OGG_PACKET_BYTES)
-        val segmentCount = packet.size / 255 + 1
+        require(!beginningOfStream || packet.size < MAX_OGG_PAGE_PAYLOAD_BYTES)
+        var offset = 0
+        do {
+            val remaining = packet.size - offset
+            val complete = remaining < MAX_OGG_PAGE_PAYLOAD_BYTES
+            val payloadSize = minOf(remaining, MAX_OGG_PAGE_PAYLOAD_BYTES)
+            val flags =
+                (if (offset > 0) 1 else 0) or (if (beginningOfStream) 2 else 0) or (if (complete && endOfStream) 4 else 0)
+            writePage(packet, offset, payloadSize, complete, flags, if (complete) granulePosition else -1L)
+            offset += payloadSize
+        } while (!complete)
+    }
+
+    private fun writePage(
+        packet: ByteArray,
+        offset: Int,
+        payloadSize: Int,
+        complete: Boolean,
+        flags: Int,
+        granulePosition: Long,
+    ) {
+        val wholeSegments = payloadSize / 255
         val page =
             ByteArrayOutputStream()
                 .apply {
                     write(OGG_CAPTURE)
                     write(0)
-                    write((if (beginningOfStream) 2 else 0) or (if (endOfStream) 4 else 0))
+                    write(flags)
                     writeLittleEndian(granulePosition)
                     writeLittleEndian(serialNumber)
                     writeLittleEndian(sequenceNumber++)
                     writeLittleEndian(0)
-                    write(segmentCount)
-                    repeat(segmentCount - 1) { write(255) }
-                    write(packet.size % 255)
-                    write(packet)
+                    write(wholeSegments + if (complete) 1 else 0)
+                    repeat(wholeSegments) { write(255) }
+                    if (complete) write(payloadSize % 255)
+                    write(packet, offset, payloadSize)
                 }.toByteArray()
         val checksum = oggCrc(page)
         repeat(4) { index -> page[22 + index] = (checksum ushr (index * 8)).toByte() }
@@ -190,7 +259,9 @@ private fun MediaFormat.getIntegerOrDefault(
 private val OGG_CAPTURE = "OggS".encodeToByteArray()
 private val OPUS_HEAD = "OpusHead".encodeToByteArray()
 private val OPUS_TAGS = "OpusTags".encodeToByteArray()
+private val JPEG_SIGNATURE = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte())
+private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
 private const val OGG_CRC_POLYNOMIAL = 0x04c11db7
-private const val MAX_OGG_PACKET_BYTES = 255 * 255
+private const val MAX_OGG_PAGE_PAYLOAD_BYTES = 255 * 255
 private const val OPUS_SAMPLE_RATE = 48_000L
 private const val DEFAULT_PACKET_DURATION_US = 20_000L

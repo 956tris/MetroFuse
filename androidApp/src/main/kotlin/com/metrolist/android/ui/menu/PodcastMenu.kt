@@ -36,6 +36,7 @@ fun PodcastMenu(
             onTogglePin = pin.toggle,
             onDownload = download.invoke,
             onRemoveFromLibrary = onRemoveFromLibrary,
+            additionalActions = listOfNotNull(download.trackingAction),
         )
     MediaMenuBottomSheet(model = model, onDismissRequest = onDismiss, canDismiss = { !download.isConfirming() }) {
         MediaMenuSheetContent(model)

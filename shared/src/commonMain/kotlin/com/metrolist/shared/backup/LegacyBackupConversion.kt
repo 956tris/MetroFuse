@@ -17,7 +17,10 @@ fun copyLegacyBackupTables(
         database.execSQL("BEGIN IMMEDIATE TRANSACTION")
         try {
             requireSupportedBackupDatabaseTables(legacyVersion, database.userTables("legacy").toSet())
-            database.userTables("main").forEach { table -> database.copyLegacyTable(table, legacyVersion) }
+            // The target's triggers maintain FTS from the real rows. Never overwrite
+            // its shadow tables or document keys with implementation-specific data.
+            database.userTables("main").filterNot { it in offlineSearchTables }
+                .forEach { table -> database.copyLegacyTable(table, legacyVersion) }
             if (legacyVersion == 1) database.importVersionOne()
             legacyBackupDataMigrations(legacyVersion).forEach(database::execSQL)
             database.prepare("PRAGMA foreign_key_check").use {

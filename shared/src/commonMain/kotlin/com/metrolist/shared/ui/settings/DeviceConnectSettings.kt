@@ -14,18 +14,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.metrolist.shared.deviceconnect.DcSyncState
 import com.metrolist.shared.deviceconnect.DeviceConnectDirectConnection
 import com.metrolist.shared.deviceconnect.DeviceConnectManager
 import com.metrolist.shared.deviceconnect.DeviceConnectPlaybackStatus
+import com.metrolist.shared.deviceconnect.DeviceDownloadManifestSendResult
 import com.metrolist.shared.deviceconnect.deviceConnectDeviceMetadata
 import com.metrolist.shared.deviceconnect.deviceConnectPeerStatus
 import com.metrolist.shared.generated.resources.*
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 
 data class DeviceConnectSettingsHost(
@@ -40,6 +49,9 @@ data class DeviceConnectSettingsHost(
     val onPair: (String) -> Unit,
     val onCancelPairing: (String) -> Unit,
     val onForget: (String) -> Unit,
+    val onShareDownloads: (suspend (String) -> DeviceDownloadManifestSendResult)? = null,
+    val onAcceptDownloads: (suspend (String) -> Boolean)? = null,
+    val onDismissDownloads: (suspend (String) -> Unit)? = null,
 )
 
 @Composable
@@ -52,6 +64,26 @@ internal fun SettingsUiRegistryBuilder.deviceConnectPage(host: DeviceConnectSett
     val pairedIds = state.pairedDevices.mapTo(mutableSetOf()) { it.deviceId }
     val visiblePeerIds = state.peers.mapTo(mutableSetOf()) { it.id }
     val offlinePairedDevices = state.pairedDevices.filterNot { it.deviceId in visiblePeerIds }
+    val scope = rememberCoroutineScope()
+    var downloadActionRunning by remember { mutableStateOf(false) }
+    var downloadActionStatus by remember { mutableStateOf<StringResource?>(null) }
+
+    fun performDownloadAction(action: suspend () -> StringResource?) {
+        if (downloadActionRunning) return
+        downloadActionRunning = true
+        downloadActionStatus = null
+        scope.launch {
+            try {
+                downloadActionStatus = action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                downloadActionStatus = Res.string.device_connect_download_offer_unavailable
+            } finally {
+                downloadActionRunning = false
+            }
+        }
+    }
 
     page(
         id = SettingsPageId.DEVICE_CONNECT,
@@ -194,6 +226,65 @@ internal fun SettingsUiRegistryBuilder.deviceConnectPage(host: DeviceConnectSett
                 description = if (state.anonymous) stringResource(Res.string.device_connect_signed_out_pairing) else null,
                 enabled = false,
             ) {}
+        }
+        val share = host.onShareDownloads
+        val accept = host.onAcceptDownloads
+        val dismiss = host.onDismissDownloads
+        if (share != null && accept != null && dismiss != null) {
+            val shareTargets = state.peers.filter { it.id in pairedIds && it.id in state.downloadManifestPeerIds }
+            val status = downloadActionStatus
+            if (shareTargets.isNotEmpty() || state.downloadOffers.isNotEmpty() || status != null) {
+                group("deviceConnectDownloads", stringResource(Res.string.device_connect_download_sharing), enabled = enabled) {
+                    shareTargets.forEach { peer ->
+                        action(
+                            id = "deviceConnectShareDownloads:${peer.id}",
+                            title = stringResource(Res.string.device_connect_download_share_with, peer.name),
+                            enabled = !downloadActionRunning,
+                            confirmationMessage = stringResource(Res.string.device_connect_download_share_confirm),
+                        ) {
+                            performDownloadAction {
+                                when (share(peer.id)) {
+                                    DeviceDownloadManifestSendResult.SENT -> Res.string.device_connect_download_offer_sent
+                                    DeviceDownloadManifestSendResult.EMPTY -> Res.string.device_connect_download_offer_empty
+                                    DeviceDownloadManifestSendResult.TOO_LARGE -> Res.string.device_connect_download_offer_too_large
+                                    DeviceDownloadManifestSendResult.UNAVAILABLE -> Res.string.device_connect_download_offer_unavailable
+                                }
+                            }
+                        }
+                    }
+                    state.downloadOffers.forEach { offer ->
+                        action(
+                            id = "deviceConnectAcceptDownload:${offer.id}",
+                            title = stringResource(Res.string.device_connect_download_offer_title, offer.senderName),
+                            description = pluralStringResource(Res.plurals.device_connect_download_offer_count, offer.trackCount, offer.trackCount),
+                            valueLabel = stringResource(Res.string.device_connect_download_offer_accept),
+                            enabled = !downloadActionRunning,
+                            confirmationMessage = stringResource(Res.string.device_connect_download_offer_confirm),
+                        ) {
+                            performDownloadAction {
+                                if (accept(offer.id)) {
+                                    Res.string.device_connect_download_offer_accepted
+                                } else {
+                                    Res.string.device_connect_download_offer_unavailable
+                                }
+                            }
+                        }
+                        action(
+                            id = "deviceConnectDismissDownload:${offer.id}",
+                            title = stringResource(Res.string.device_connect_download_offer_dismiss),
+                            enabled = !downloadActionRunning,
+                        ) {
+                            performDownloadAction {
+                                dismiss(offer.id)
+                                null
+                            }
+                        }
+                    }
+                    if (status != null) {
+                        action("deviceConnectDownloadsStatus", stringResource(status), enabled = false) {}
+                    }
+                }
+            }
         }
     }
 }

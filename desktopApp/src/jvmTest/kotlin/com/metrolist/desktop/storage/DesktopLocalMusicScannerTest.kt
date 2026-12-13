@@ -14,6 +14,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -32,14 +33,14 @@ class DesktopLocalMusicScannerTest {
                 val track = album.resolve("Café 100% #1.WAV").apply { writeBytes(byteArrayOf(1)) }
                 album.resolve("cover.jpg").writeBytes(byteArrayOf(1))
                 val other = directory.resolve("Track.flac").apply { writeBytes(byteArrayOf(2)) }
-                var reads = 0
+                val reads = AtomicInteger()
                 val scanner =
                     DesktopLocalMusicScanner { file, _ ->
-                        reads++
+                        reads.incrementAndGet()
                         LocalTrack(file.toURI().toASCIIString(), file.nameWithoutExtension)
                     }
                 val scan = scanner.scan(listOf(directory, album, directory))
-                assertEquals(2, reads)
+                assertEquals(2, reads.get())
                 assertEquals(
                     setOf(track.canonicalFile.toURI().toASCIIString(), other.canonicalFile.toURI().toASCIIString()),
                     scan.tracks
@@ -81,12 +82,14 @@ class DesktopLocalMusicScannerTest {
             try {
                 val file = directory.resolve("Song space %.wav").apply { writeBytes(taggedWave()) }
                 val cover = directory.resolve("cover.jpg").apply { writeBytes(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte())) }
+                directory.resolve("Song space %.lrc").writeText("\uFEFF[00:01.00]Sidecar lyrics")
                 val track = DesktopLocalMusicMetadata(directory.resolve("artwork")).read(file)
                 requireNotNull(track)
                 assertEquals("Offline song", track.title)
                 assertEquals("Local artist", track.artist)
                 assertEquals(2, track.durationSeconds)
                 assertEquals(cover.toURI().toASCIIString(), track.artworkUri)
+                assertEquals("[00:01.00]Sidecar lyrics", track.lyrics)
                 val song =
                     SongItem(
                         track.uri,
@@ -129,13 +132,40 @@ class DesktopLocalMusicScannerTest {
                 val job = Job()
                 var reads = 0
                 val scanner =
-                    DesktopLocalMusicScanner { file, _ ->
+                    DesktopLocalMusicScanner(metadataParallelism = 1) { file, _ ->
                         reads++
                         job.cancel()
                         LocalTrack(file.toURI().toASCIIString(), file.nameWithoutExtension)
                     }
                 assertFailsWith<CancellationException> { withContext(job) { scanner.scan(listOf(directory)) } }
                 assertEquals(1, reads)
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun onlyMissingFilesInReadableCoveredFoldersAreMarkedMissing() =
+        runBlocking {
+            val directory = Files.createTempDirectory("metrofuse-local-missing-").toFile()
+            try {
+                val library = directory.resolve("library").apply { mkdir() }
+                val unmounted = directory.resolve("unmounted")
+                val excluded = library.resolve("excluded").apply { mkdir() }
+                val existent = library.resolve("existing.mp3").apply { writeBytes(byteArrayOf(1)) }
+                val absent = library.resolve("missing.mp3").toURI().toASCIIString()
+                val outOfScope = excluded.resolve("missing.mp3").toURI().toASCIIString()
+                val unplugged = unmounted.resolve("missing.mp3").toURI().toASCIIString()
+                val includesFolder: (String) -> Boolean = { it != excluded.canonicalPath }
+                val scanner = DesktopLocalMusicScanner { _, _ -> error("Unreadable track") }
+                val result = scanner.scan(listOf(library, unmounted), includesFolder = includesFolder)
+                assertEquals(
+                    setOf(absent),
+                    result.confirmedMissingFiles(
+                        listOf(absent, outOfScope, unplugged, existent.toURI().toASCIIString()),
+                        includesFolder,
+                    ),
+                )
             } finally {
                 directory.deleteRecursively()
             }
@@ -171,6 +201,30 @@ class DesktopLocalMusicScannerTest {
                 directory.deleteRecursively()
             }
         }
+
+    @Test
+    fun boundedMetadataScanMatchesSerialForTaggedFiles() = runBlocking {
+        val root = Files.createTempDirectory("metrofuse-scan-scale-").toFile()
+        try {
+            val wave = taggedWave()
+            repeat(160) { root.resolve("$it.wav").writeBytes(wave) }
+            suspend fun scan(workers: Int) = DesktopLocalMusicScanner(workers).scan(listOf(root)).tracks
+            val expected = scan(1)
+            assertEquals(160, expected.size)
+            assertEquals(expected, scan(4))
+            val samples = mutableMapOf(1 to mutableListOf<Long>(), 4 to mutableListOf<Long>())
+            for (workers in listOf(1, 4, 4, 1, 1, 4)) {
+                val start = System.nanoTime()
+                val tracks = scan(workers)
+                samples.getValue(workers).add(System.nanoTime() - start)
+                assertEquals(expected, tracks)
+            }
+            println("DesktopScan 160 tagged WAV files, workers to milliseconds: " +
+                samples.mapValues { (_, times) -> times.map { it / 1_000_000.0 } })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 
     private fun taggedWave(): ByteArray {
         val sampleBytes = 8_000 * 2 * 2

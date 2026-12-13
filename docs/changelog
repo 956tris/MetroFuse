@@ -1,6 +1,16 @@
 ---v10.0.0
 # MetroFuse 10.0.0 — Stable
 
+## Offline listening and playback
+
+- Home and Library remember your last source after a restart. Turning Offline Mode on temporarily keeps that choice saved.
+- Auto uses the audio already saved on your device. For new streams, it asks compatible plugins for lower quality on constrained connections. Set download quality separately in Storage.
+- Search downloaded and local music by track, artist, album or lyrics. Local scans also read album artists, disc numbers and supported lyrics and volume tags.
+- Manage active, failed and completed downloads, change queue order and verify stored files. Android can resume completed chunks when the server identifies the same file.
+- Choose a Smart Mix storage budget, track new albums and episodes, or send a download list to a paired device. Smart Mix is off by default.
+- Background network checks, artwork repairs and missing-lyrics retries run less often.
+
+
 MetroFuse 10.0.0 is the first stable Kotlin Multiplatform release of MetroFuse, featuring offline-first playback on Android and Windows Desktop alongside the dual JavaScript (`.mfp`) and native Kotlin (`.apk` / `.jar`) plugin architecture.
 
 ## Highlights
