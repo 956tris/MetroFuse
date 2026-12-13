@@ -112,7 +112,12 @@ class DownloadedPlaylistMembershipTest {
                 dao.updatePlaybackPosition("episode", 30_000)
                 delay(500)
                 val invalidatedQueries = driver.queries().drop(before)
-                assertTrue(invalidatedQueries.any { it.contains("song.isLocal FROM playlist_song_map") })
+                assertTrue(
+                    invalidatedQueries.any {
+                        it.startsWith("SELECT playlist_song_map.songId, song.isLocal, song.isUnavailable FROM playlist_song_map ")
+                    },
+                    invalidatedQueries.toString(),
+                )
                 assertTrue(invalidatedQueries.none { it.startsWith("SELECT * FROM song WHERE id IN") }, invalidatedQueries.toString())
                 assertEquals(1, observed.size)
                 dao.move("stored", 2, 0)

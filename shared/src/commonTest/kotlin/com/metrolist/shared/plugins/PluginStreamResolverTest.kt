@@ -38,14 +38,18 @@ import kotlin.test.assertTrue
 class PluginStreamResolverTest {
     private var previousServices: PluginServices? = null
     private lateinit var previousNetwork: PlaybackNetworkState
+    private lateinit var previousFrontends: List<MusicFrontend>
+    private var previousSettings: Settings? = null
     private val upstreamResource = resource("upstream", "file:///upstream.wav")
     private val pluginResource = resource("plugin", "file:///plugin.wav")
     private val song = SongItem("metrofuse:fixture:song", "Fixture", null, emptyList(), null)
 
     @BeforeTest fun setUp() {
         previousServices = PluginServicesStore.current
-        previousNetwork = PlaybackNetworkStateStore.current
+        previousFrontends = PluginServicesStore.frontends.value
+        previousSettings = Settings.sharedOverrideForTest()
         Settings.replaceSharedForTest(Settings(MapSettings()))
+        previousNetwork = PlaybackNetworkStateStore.current
         PluginServicesStore.frontends.value = listOf(MusicFrontend("fixture", "Fixture"))
         Settings.shared.musicFrontendOwner = "fixture"
     }
@@ -53,8 +57,8 @@ class PluginStreamResolverTest {
     @AfterTest fun tearDown() {
         PluginServicesStore.current = previousServices
         PlaybackNetworkStateStore.publish(previousNetwork)
-        Settings.replaceSharedForTest(null)
-        PluginServicesStore.frontends.value = emptyList()
+        Settings.replaceSharedForTest(previousSettings)
+        PluginServicesStore.frontends.value = previousFrontends
     }
 
     @Test fun offlineFrontendBlocksProvidersEvenWhenTheNetworkIsConnected() =

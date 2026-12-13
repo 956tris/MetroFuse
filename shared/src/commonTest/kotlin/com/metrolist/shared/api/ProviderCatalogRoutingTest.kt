@@ -39,8 +39,9 @@ class ProviderCatalogRoutingTest {
             val client = HttpClient(MockEngine { error("Provider catalog must not issue YouTube requests") })
             val previous = PluginServicesStore.current
             val previousFrontends = PluginServicesStore.frontends.value
-            val network = PlaybackNetworkStateStore.current
+            val previousSettings = Settings.sharedOverrideForTest()
             Settings.replaceSharedForTest(Settings(MapSettings()))
+            val network = PlaybackNetworkStateStore.current
             PlaybackNetworkStateStore.publish(PlaybackNetworkState(scope = "provider-catalog-fixture"))
             try {
                 val repository = YouTubeRepository(InnerTube(client), usePluginCatalog = { true })
@@ -118,7 +119,7 @@ class ProviderCatalogRoutingTest {
                 PluginServicesStore.current = previous
                 PluginServicesStore.frontends.value = previousFrontends
                 PlaybackNetworkStateStore.publish(network)
-                Settings.replaceSharedForTest(null)
+                Settings.replaceSharedForTest(previousSettings)
             }
         }
 }

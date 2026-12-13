@@ -76,7 +76,8 @@ import kotlin.time.Duration.Companion.milliseconds
 
 class DefaultStreamResolverTest {
     private val cutoffProfiles = setOf("VISIONOS_0_1__nopo", "VISIONOS_SABR__nopo")
-    private val previousNetwork = PlaybackNetworkStateStore.current
+    private lateinit var previousNetwork: PlaybackNetworkState
+    private var previousSettings: Settings? = null
     private val hlsMasterUrl = "https://manifest.googlevideo.com/api/manifest/hls_playlist/test/playlist/index.m3u8"
     private val hlsMasterPlaylist =
         """
@@ -594,7 +595,9 @@ class DefaultStreamResolverTest {
 
     @BeforeTest
     fun setUp() {
+        previousSettings = Settings.sharedOverrideForTest()
         Settings.replaceSharedForTest(Settings(MapSettings()))
+        previousNetwork = PlaybackNetworkStateStore.current
         PlaybackNetworkStateStore.publish(PlaybackNetworkState(scope = "", connected = true))
         PlaybackEventLog.clear()
         WebPoTokenHealth.reset()
@@ -602,8 +605,8 @@ class DefaultStreamResolverTest {
 
     @AfterTest
     fun tearDown() {
-        Settings.replaceSharedForTest(null)
         PlaybackNetworkStateStore.publish(previousNetwork)
+        Settings.replaceSharedForTest(previousSettings)
         PlaybackEventLog.clear()
         WebPoTokenHealth.reset()
     }

@@ -10,64 +10,62 @@ import com.metrolist.shared.youtube.playback.PlaybackNetworkState
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import com.russhwolf.settings.MapSettings
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ContentHintsTest {
-    private val previousNetwork = PlaybackNetworkStateStore.current
+    private lateinit var previousNetwork: PlaybackNetworkState
+    private var previousSettings: Settings? = null
+
+    @BeforeTest
+    fun setUp() {
+        previousSettings = Settings.sharedOverrideForTest()
+        Settings.replaceSharedForTest(Settings(MapSettings()))
+        previousNetwork = PlaybackNetworkStateStore.current
+    }
 
     @Test
     fun automaticAudioPrefersDirectAndManualOverridesKeepTheirSelection() {
-        val previousSettings = Settings.sharedOverrideForTest()
-        Settings.replaceSharedForTest(Settings(MapSettings()))
-        try {
-            val song = SongItem(id = "song", title = "Song", thumbnail = null, artists = emptyList(), album = null)
-            for (explicit in listOf(false, true)) {
-                val hints = song.copy(isExplicit = explicit).toContentHints(wantVideo = false)
-                assertFalse(hints.sabrFirst)
-                assertFalse(hints.wantVideo)
-                assertTrue(hints.allowSabr)
-                assertEquals(explicit, hints.isExplicit)
-                assertEquals(null, hints.playbackClientOverrideId)
-            }
-            Settings.shared.devtoolsPlaybackClient = PlaybackClientCatalog.SABR_FIRST_ID
-            assertTrue(song.toContentHints().sabrFirst)
-            Settings.shared.devtoolsPlaybackClient =
-                PlaybackClientCatalog.devtoolsOverrideOptions
-                    .first { it.id != PlaybackClientCatalog.SABR_FIRST_ID }
-                    .id
-            assertFalse(song.toContentHints().sabrFirst)
-        } finally {
-            Settings.replaceSharedForTest(previousSettings)
+        val song = SongItem(id = "song", title = "Song", thumbnail = null, artists = emptyList(), album = null)
+        for (explicit in listOf(false, true)) {
+            val hints = song.copy(isExplicit = explicit).toContentHints(wantVideo = false)
+            assertFalse(hints.sabrFirst)
+            assertFalse(hints.wantVideo)
+            assertTrue(hints.allowSabr)
+            assertEquals(explicit, hints.isExplicit)
+            assertEquals(null, hints.playbackClientOverrideId)
         }
+        Settings.shared.devtoolsPlaybackClient = PlaybackClientCatalog.SABR_FIRST_ID
+        assertTrue(song.toContentHints().sabrFirst)
+        Settings.shared.devtoolsPlaybackClient =
+            PlaybackClientCatalog.devtoolsOverrideOptions
+                .first { it.id != PlaybackClientCatalog.SABR_FIRST_ID }
+                .id
+        assertFalse(song.toContentHints().sabrFirst)
     }
 
     @Test
     fun audioOnlyPlaybackOfVideoTracksKeepsContentMetadataWithoutRequiringVideoClients() {
-        Settings.replaceSharedForTest(Settings(MapSettings()))
-        try {
-            for (type in listOf("MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC", "MUSIC_VIDEO_TYPE_LIVE")) {
-                val song =
-                    SongItem(
-                        id = "video",
-                        title = "Video",
-                        thumbnail = null,
-                        artists = emptyList(),
-                        album = null,
-                        musicVideoType = type,
-                        isExplicit = true,
-                        endpointParams = "playback-params",
-                    )
-                val defaultHints = song.toContentHints()
-                assertTrue(defaultHints.wantVideo)
-                assertTrue(defaultHints.allowSabr)
-                assertEquals(defaultHints.copy(wantVideo = false), song.toContentHints(wantVideo = false))
-                assertEquals(defaultHints, song.toContentHints(wantVideo = true))
-            }
-        } finally {
-            Settings.replaceSharedForTest(null)
+        for (type in listOf("MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC", "MUSIC_VIDEO_TYPE_LIVE")) {
+            val song =
+                SongItem(
+                    id = "video",
+                    title = "Video",
+                    thumbnail = null,
+                    artists = emptyList(),
+                    album = null,
+                    musicVideoType = type,
+                    isExplicit = true,
+                    endpointParams = "playback-params",
+                )
+            val defaultHints = song.toContentHints()
+            assertTrue(defaultHints.wantVideo)
+            assertTrue(defaultHints.allowSabr)
+            assertEquals(defaultHints.copy(wantVideo = false), song.toContentHints(wantVideo = false))
+            assertEquals(defaultHints, song.toContentHints(wantVideo = true))
         }
     }
 
@@ -75,6 +73,7 @@ class ContentHintsTest {
     fun resetNetworkState() {
         PlaybackNetworkStateStore.publish(previousNetwork)
         PlaybackBandwidthMeter.reset()
+        Settings.replaceSharedForTest(previousSettings)
     }
 
     @Test

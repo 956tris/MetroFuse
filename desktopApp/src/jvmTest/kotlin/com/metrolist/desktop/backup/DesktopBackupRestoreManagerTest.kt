@@ -8,7 +8,6 @@ import com.metrolist.shared.backup.BackupArchiveLimits
 import com.metrolist.shared.backup.BackupManifest
 import com.metrolist.shared.backup.BackupPlatform
 import com.metrolist.shared.db.StoredHistoryPlay
-import com.metrolist.shared.db.entities.Event
 import com.metrolist.shared.db.entities.SongEntity
 import com.metrolist.shared.db.getDatabaseBuilder
 import com.metrolist.shared.db.history
@@ -24,9 +23,11 @@ import com.metrolist.shared.settings.SettingType
 import com.metrolist.shared.settings.Settings
 import com.russhwolf.settings.PropertiesSettings
 import kotlinx.coroutines.runBlocking
-import kotlinx.datetime.LocalDateTime
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -34,6 +35,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.sql.DriverManager
+import java.sql.Statement
 import java.util.Properties
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -527,39 +529,19 @@ class DesktopBackupRestoreManagerTest {
     @Test
     fun version51BackupPreservesDisplayOnlySnapshotWithoutInventingArtistBoundaries() =
         runBlocking {
-            val old = File(root, "version51.db")
-            val source = getDatabaseBuilder(old).build()
-            try {
-                source.importHistorySources(
-                    listOf(
-                        "old" to
-                            listOf(
-                                StoredHistoryPlay(
-                                    1,
-                                    "song",
-                                    "Title",
-                                    "Tyler, The Creator",
-                                    "Album",
-                                    180,
-                                    "art",
-                                    1_765_000_000_000,
-                                    "LOCAL",
-                                    null,
-                                    false,
-                                ),
-                            ),
-                    ),
+            val old = historicalRoomDatabase(51) { sql ->
+                sql.executeUpdate("INSERT INTO song (id,title,duration,liked,totalPlayTime) VALUES ('song','Title',180,0,0)")
+                sql.executeUpdate(
+                    "INSERT INTO event (id,songId,timestamp,playTime,playTimeKnown) VALUES (1,'song',1765000000000,0,0)",
                 )
-            } finally {
-                source.close()
-            }
-            DriverManager.getConnection("jdbc:sqlite:${old.absolutePath}").use { connection ->
-                connection.createStatement().use { sql ->
-                    sql.execute("ALTER TABLE history_snapshot DROP COLUMN artistNamesJson")
-                    sql.execute("ALTER TABLE history_snapshot DROP COLUMN albumId")
-                    sql.execute("DROP TABLE pending_scrobble")
-                    sql.execute("PRAGMA user_version = 51")
-                }
+                sql.executeUpdate(
+                    "INSERT INTO history_snapshot (eventId,title,artists,album,duration,thumbnailUrl) " +
+                        "VALUES (1,'Title','Tyler, The Creator','Album',180,'art')",
+                )
+                sql.executeUpdate(
+                    "INSERT INTO history_provenance (source,legacyId,songId,playedAt,eventId) " +
+                        "VALUES ('old',1,'song',1765000000000,1)",
+                )
             }
             val archive = File(root, "version51.zip")
             writeArchive(archive, old, databaseVersion = 51)
@@ -610,38 +592,13 @@ class DesktopBackupRestoreManagerTest {
     @Test
     fun version50BackupRestoresEventsWithoutReplayingUnbackedLegacyHistory() {
         runBlocking {
-            val old = File(root, "version50.db")
-            val source = getDatabaseBuilder(old).build()
-            try {
-                source.dao().upsert(SongEntity(id = "kept", title = "Original song"))
-                source.dao().insert(
-                    Event(
-                        songId = "kept",
-                        timestamp = LocalDateTime(2025, 1, 1, 0, 0),
-                        playTime = 12_000,
-                    ),
+            val old = historicalRoomDatabase(50) { sql ->
+                sql.executeUpdate("INSERT INTO song (id,title,duration,liked,totalPlayTime) VALUES ('kept','Original song',-1,0,0)")
+                sql.executeUpdate("INSERT INTO event (songId,timestamp,playTime) VALUES ('kept',1735689600000,12000)")
+                sql.executeUpdate(
+                    "INSERT INTO event (songId,timestamp,playTime,source,remoteFeedbackToken) " +
+                        "VALUES ('kept',1735776000000,240000,'YOUTUBE','old-remote-token')",
                 )
-                source.dao().insert(
-                    Event(
-                        songId = "kept",
-                        timestamp = LocalDateTime(2025, 1, 2, 0, 0),
-                        playTime = 240_000,
-                        source = "YOUTUBE",
-                        remoteFeedbackToken = "old-remote-token",
-                    ),
-                )
-            } finally {
-                source.close()
-            }
-            DriverManager.getConnection("jdbc:sqlite:${old.absolutePath}").use { connection ->
-                connection.createStatement().use { sql ->
-                    sql.execute("DROP TABLE history_provenance")
-                    sql.execute("DROP TABLE history_snapshot")
-                    sql.execute("DROP TABLE history_import_policy")
-                    sql.execute("ALTER TABLE event DROP COLUMN playTimeKnown")
-                    sql.execute("DROP TABLE pending_scrobble")
-                    sql.execute("PRAGMA user_version = 50")
-                }
             }
             val archive = File(root, "version50.zip")
             writeArchive(archive, old, databaseVersion = 50)
@@ -816,6 +773,41 @@ class DesktopBackupRestoreManagerTest {
                 }
             }
         }
+
+    private fun historicalRoomDatabase(
+        version: Int,
+        seed: (Statement) -> Unit,
+    ): File {
+        val schemaPath = "shared/schemas/com.metrolist.shared.db.MusicDatabase/$version.json"
+        val schemaFile = generateSequence(File(".").absoluteFile) { it.parentFile }
+            .map { it.resolve(schemaPath) }
+            .first { it.isFile }
+        val schema = Json.parseToJsonElement(schemaFile.readText()).jsonObject.getValue("database").jsonObject
+        return File(root, "version$version.db").also { file ->
+            DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { connection ->
+                connection.createStatement().use { sql ->
+                    sql.execute("PRAGMA foreign_keys = ON")
+                    schema.getValue("entities").jsonArray.forEach { definition ->
+                        val entity = definition.jsonObject
+                        val table = entity.getValue("tableName").jsonPrimitive.content
+                        sql.execute(entity.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", table))
+                        entity["indices"]?.jsonArray?.forEach { definition ->
+                            val createIndex = definition.jsonObject.getValue("createSql").jsonPrimitive.content
+                            sql.execute(createIndex.replace("\${TABLE_NAME}", table))
+                        }
+                    }
+                    schema.getValue("views").jsonArray.forEach { definition ->
+                        val view = definition.jsonObject
+                        val name = view.getValue("viewName").jsonPrimitive.content
+                        sql.execute(view.getValue("createSql").jsonPrimitive.content.replace("\${VIEW_NAME}", name))
+                    }
+                    schema.getValue("setupQueries").jsonArray.forEach { sql.execute(it.jsonPrimitive.content) }
+                    sql.execute("PRAGMA user_version = $version")
+                    seed(sql)
+                }
+            }
+        }
+    }
 
     private fun writeArchive(
         archive: File,

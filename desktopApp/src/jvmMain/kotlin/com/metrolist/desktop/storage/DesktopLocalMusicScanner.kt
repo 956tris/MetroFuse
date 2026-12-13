@@ -188,10 +188,16 @@ internal fun DesktopLocalMusicScan.confirmedMissingFiles(
     knownUris: Iterable<String>,
     includesFolder: (String) -> Boolean,
 ): Set<String> {
-    val failed = unreadablePaths.map { File(it).toPath().toAbsolutePath().normalize() }
+    val failed = unreadablePaths.map { path ->
+        val file = File(path)
+        runCatching { file.canonicalFile.toPath() }.getOrElse { file.toPath().toAbsolutePath().normalize() }
+    }
     return knownUris.filterTo(mutableSetOf()) { uri ->
         if (!uri.startsWith("file:") || uri in observedUris) return@filterTo false
-        val path = runCatching { File(URI(uri)).toPath().toAbsolutePath().normalize() }.getOrNull() ?: return@filterTo false
+        // Older entries can use an alias of the canonical scan root.
+        val file = runCatching { File(URI(uri)).canonicalFile }.getOrNull() ?: return@filterTo false
+        if (file.toURI().toASCIIString() in observedUris) return@filterTo false
+        val path = file.toPath()
         val parent = path.parent ?: return@filterTo false
         scannedRoots.any { path.startsWith(it) && Files.isReadable(it) } &&
             includesFolder(parent.toString()) && failed.none { path.startsWith(it) } && Files.notExists(path)

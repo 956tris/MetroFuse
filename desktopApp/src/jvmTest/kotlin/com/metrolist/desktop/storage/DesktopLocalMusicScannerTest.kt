@@ -60,7 +60,7 @@ class DesktopLocalMusicScannerTest {
         runBlocking {
             val directory = Files.createTempDirectory("metrofuse-local-invalid-").toFile()
             try {
-                directory.resolve("bad.mp3").writeBytes(byteArrayOf(1))
+                val bad = directory.resolve("bad.mp3").apply { writeBytes(byteArrayOf(1)) }
                 val good = directory.resolve("good.wav").apply { writeBytes(byteArrayOf(2)) }
                 val scanner =
                     DesktopLocalMusicScanner { file, _ ->
@@ -68,8 +68,8 @@ class DesktopLocalMusicScannerTest {
                         LocalTrack(file.toURI().toASCIIString(), file.nameWithoutExtension)
                     }
                 val scan = scanner.scan(listOf(directory))
-                assertEquals(listOf(good.toURI().toASCIIString()), scan.tracks.map { it.uri })
-                assertEquals(1, scan.unreadablePaths.size)
+                assertEquals(listOf(good.canonicalFile.toURI().toASCIIString()), scan.tracks.map { it.uri })
+                assertEquals(listOf(bad.canonicalPath), scan.unreadablePaths)
             } finally {
                 directory.deleteRecursively()
             }
@@ -153,16 +153,18 @@ class DesktopLocalMusicScannerTest {
                 val unmounted = directory.resolve("unmounted")
                 val excluded = library.resolve("excluded").apply { mkdir() }
                 val existent = library.resolve("existing.mp3").apply { writeBytes(byteArrayOf(1)) }
-                val absent = library.resolve("missing.mp3").toURI().toASCIIString()
+                val missingFile = library.resolve("missing.mp3")
+                val absent = missingFile.toURI().toASCIIString()
+                val canonicalAbsent = missingFile.canonicalFile.toURI().toASCIIString()
                 val outOfScope = excluded.resolve("missing.mp3").toURI().toASCIIString()
                 val unplugged = unmounted.resolve("missing.mp3").toURI().toASCIIString()
                 val includesFolder: (String) -> Boolean = { it != excluded.canonicalPath }
                 val scanner = DesktopLocalMusicScanner { _, _ -> error("Unreadable track") }
                 val result = scanner.scan(listOf(library, unmounted), includesFolder = includesFolder)
                 assertEquals(
-                    setOf(absent),
+                    setOf(absent, canonicalAbsent),
                     result.confirmedMissingFiles(
-                        listOf(absent, outOfScope, unplugged, existent.toURI().toASCIIString()),
+                        listOf(absent, canonicalAbsent, outOfScope, unplugged, existent.toURI().toASCIIString()),
                         includesFolder,
                     ),
                 )
