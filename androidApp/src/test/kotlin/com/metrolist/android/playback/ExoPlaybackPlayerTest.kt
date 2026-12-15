@@ -1,10 +1,13 @@
 package com.metrolist.android.playback
 
+import android.app.AppOpsManager
 import android.app.Application
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.FlagSet
 import androidx.media3.common.Format
@@ -345,9 +348,13 @@ class ExoPlaybackPlayerTest {
     @Test
     fun ordinaryWarmReplacementKeepsItsOwnSessionAndRetainsPausedQueuePositionAndGains() = verifyReplacement(freshAudioSession = false)
 
-    private fun verifyReplacement(freshAudioSession: Boolean) {
+    @Test
+    fun freshOutputReplacementKeepsMixedAudioFocusPolicy() = verifyReplacement(freshAudioSession = true, mixedAudio = true)
+
+    private fun verifyReplacement(freshAudioSession: Boolean, mixedAudio: Boolean = false) {
         player.releaseAndAwaitScope()
         Dispatchers.resetMain()
+        if (mixedAudio) setAudioFocusOpMode(AppOpsManager.MODE_IGNORED)
         player = ExoPlaybackPlayer(RuntimeEnvironment.getApplication())
         runBlocking {
             val songs = listOf(song(), song(), song().copy(id = "last"))
@@ -390,6 +397,13 @@ class ExoPlaybackPlayerTest {
             assertEquals(500L, player.getRealtimePositionMs())
             assertFalse(player.wantsPlayback)
             assertEquals(0.3f, current.volume, 0.001f)
+            if (mixedAudio) {
+                player.resume()
+                flushAudioFocusCommands(current)
+                assertTrue(current.playWhenReady)
+                assertEquals(null, shadowOf(RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java)).lastAudioFocusRequest)
+                player.pause()
+            }
             assertEquals(
                 AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED,
                 current.trackSelectionParameters.audioOffloadPreferences.audioOffloadMode,
@@ -483,7 +497,12 @@ class ExoPlaybackPlayerTest {
     }
 
     @Test
-    fun preloadedTrackKeepsItsOwnEffectsSessionDuringOverlapAndAfterPromotion() {
+    fun preloadedTrackKeepsItsOwnEffectsSessionDuringOverlapAndAfterPromotion() = verifyPreloadedEffectsSession()
+
+    @Test
+    fun preloadedTrackReadsMixedAudioPolicyAtPromotion() = verifyPreloadedEffectsSession(mixedAudio = true)
+
+    private fun verifyPreloadedEffectsSession(mixedAudio: Boolean = false) {
         player.releaseAndAwaitScope()
         Dispatchers.resetMain()
         player = ExoPlaybackPlayer(RuntimeEnvironment.getApplication())
@@ -558,6 +577,7 @@ class ExoPlaybackPlayerTest {
                         it.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0) == incomingSession
                 },
             )
+            if (mixedAudio) setAudioFocusOpMode(AppOpsManager.MODE_IGNORED)
             assertTrue(player.swapToPreloadedQueueNext(token, nextResource, second, transitionGain = 1f))
             assertSame(incoming, underlyingPlayer())
             assertEquals(incomingSession, player.getAudioSessionId())
@@ -579,6 +599,12 @@ class ExoPlaybackPlayerTest {
                         it.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0) == incomingSession
                 },
             )
+            if (mixedAudio) {
+                incoming.play()
+                flushAudioFocusCommands(incoming)
+                assertTrue(incoming.playWhenReady)
+                assertEquals(null, shadowOf(RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java)).lastAudioFocusRequest)
+            }
             player.pause()
         }
     }
@@ -1104,6 +1130,184 @@ class ExoPlaybackPlayerTest {
     }
 
     @Test
+    fun mixedAudioDoesNotRequestFocusWhenThePrimaryStarts() {
+        val application = RuntimeEnvironment.getApplication()
+        player.releaseAndAwaitScope()
+        Dispatchers.resetMain()
+        setAudioFocusOpMode(AppOpsManager.MODE_IGNORED)
+        val audioManager = shadowOf(application.getSystemService(AudioManager::class.java))
+        audioManager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        player = ExoPlaybackPlayer(application)
+
+        runBlocking { assertTrue(player.prepareAndPlay(song(), downloadedResource(), resumePlayback = true)) }
+        val primary = underlyingPlayer()
+        flushAudioFocusCommands(primary)
+
+        assertTrue(primary.playWhenReady)
+        assertEquals(Player.PLAYBACK_SUPPRESSION_REASON_NONE, primary.playbackSuppressionReason)
+        assertEquals(null, audioManager.lastAudioFocusRequest)
+    }
+
+    @Test
+    fun manualRetryHonorsExplicitOptOutAndRestoresFocusRequestsWhenItIsRemoved() {
+        val application = RuntimeEnvironment.getApplication()
+        player.releaseAndAwaitScope()
+        Dispatchers.resetMain()
+        val audioManager = shadowOf(application.getSystemService(AudioManager::class.java))
+        audioManager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        player = ExoPlaybackPlayer(application)
+
+        runBlocking { assertTrue(player.prepareAndPlay(song(), downloadedResource(), resumePlayback = true)) }
+        val primary = underlyingPlayer()
+        flushAudioFocusCommands(primary)
+        assertFalse(primary.playWhenReady)
+        val blockedRequest = checkNotNull(audioManager.lastAudioFocusRequest)
+
+        setAudioFocusOpMode(AppOpsManager.MODE_ERRORED)
+        player.resume()
+        flushAudioFocusCommands(primary)
+        assertTrue(primary.playWhenReady)
+        assertSame(blockedRequest, audioManager.lastAudioFocusRequest)
+
+        player.pause()
+        setAudioFocusOpMode(AppOpsManager.MODE_ALLOWED)
+        player.resume()
+        flushAudioFocusCommands(primary)
+        assertFalse(primary.playWhenReady)
+        assertNotSame(blockedRequest, audioManager.lastAudioFocusRequest)
+    }
+
+    @Test
+    fun mixedAudioOptOutAppliesOnlyToExplicitBlockingInNormalAudioMode() {
+        val application = RuntimeEnvironment.getApplication()
+        val audioManager = application.getSystemService(AudioManager::class.java)
+        for (mode in listOf(AppOpsManager.MODE_ALLOWED, AppOpsManager.MODE_DEFAULT, AppOpsManager.MODE_FOREGROUND)) {
+            setAudioFocusOpMode(mode)
+            assertTrue(shouldHandleAndroidAudioFocus(application))
+        }
+        setAudioFocusOpMode(AppOpsManager.MODE_IGNORED)
+        assertFalse(shouldHandleAndroidAudioFocus(application))
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        try {
+            assertTrue(shouldHandleAndroidAudioFocus(application))
+        } finally {
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
+    @Test
+    fun activeMixedAudioPausesForRingingAndStopsListeningOnPauseAndRelease() {
+        val application = RuntimeEnvironment.getApplication()
+        val audioManager = application.getSystemService(AudioManager::class.java)
+        player.releaseAndAwaitScope()
+        Dispatchers.resetMain()
+        setAudioFocusOpMode(AppOpsManager.MODE_IGNORED)
+        player = ExoPlaybackPlayer(application)
+        val primary = underlyingPlayer()
+        // Exercise Media3's real ready/playing state without depending on Robolectric's AudioTrack output.
+        primary.trackSelectionParameters =
+            primary.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        runBlocking {
+            val resource = downloadedResource()
+            val preparation =
+                async(Dispatchers.Main.immediate) {
+                    assertTrue(player.prepareAndPlay(song(), resource, resumePlayback = false))
+                    if (primary.playbackState == Player.STATE_READY) MediaPreparationResult.Ready else awaitPlayerReady(primary) {}
+                }
+            for (attempt in 0 until 500) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+                if (preparation.isCompleted) break
+                Thread.sleep(1)
+            }
+            assertTrue("The local source must reach STATE_READY before the audio mode changes", preparation.isCompleted)
+            assertEquals(MediaPreparationResult.Ready, preparation.await())
+        }
+        player.resume()
+        val incoming = ExoPlayer.Builder(application).build()
+        ReflectionHelpers.setField(player, "nextPlayer", incoming)
+        assertTrue(player.startNextPlayback())
+        flushAudioFocusCommands(primary)
+        val monitoring = ReflectionHelpers.getField<MixedAudioModeMonitor>(player, "mixedAudioModeMonitor")
+        fun listenerRemoval() = ReflectionHelpers.getField<Any?>(monitoring, "removeListener")
+        assertNotNull(listenerRemoval())
+        assertTrue(primary.playWhenReady)
+        assertTrue(incoming.playWhenReady)
+
+        try {
+            audioManager.mode = AudioManager.MODE_RINGTONE
+            flushAudioFocusCommands(primary)
+            assertFalse(primary.playWhenReady)
+            assertFalse(incoming.playWhenReady)
+            assertEquals(null, listenerRemoval())
+
+            audioManager.mode = AudioManager.MODE_NORMAL
+            flushAudioFocusCommands(primary)
+            assertFalse(primary.playWhenReady)
+            assertFalse(incoming.playWhenReady)
+
+            player.resume()
+            flushAudioFocusCommands(primary)
+            assertTrue(primary.playWhenReady)
+            assertEquals("The prepared source must stay ready after manual resume", Player.STATE_READY, primary.playbackState)
+            assertNotNull("Mixed playback in state ${primary.playbackState} must resume monitoring", listenerRemoval())
+
+            setAudioFocusOpMode(AppOpsManager.MODE_ALLOWED)
+            player.resume()
+            flushAudioFocusCommands(primary)
+            assertEquals(null, listenerRemoval())
+            setAudioFocusOpMode(AppOpsManager.MODE_IGNORED)
+            player.resume()
+            flushAudioFocusCommands(primary)
+            assertNotNull(listenerRemoval())
+
+            player.releaseAndAwaitScope()
+            player = ExoPlaybackPlayer(application)
+            assertEquals(null, listenerRemoval())
+            audioManager.mode = AudioManager.MODE_IN_CALL
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(underlyingPlayer().playWhenReady)
+        } finally {
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
+    @Test
+    @Config(sdk = [29])
+    fun olderAndroidSamplesModeOnlyWhileMixedAudioIsActive() {
+        val application = RuntimeEnvironment.getApplication()
+        val audioManager = application.getSystemService(AudioManager::class.java)
+        var interruptions = 0
+        val monitoring = MixedAudioModeMonitor(application) { interruptions++ }
+        try {
+            monitoring.setActive(true)
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            monitoring.poll(SystemClock.elapsedRealtime() + 100)
+            assertEquals(0, interruptions)
+            monitoring.poll(SystemClock.elapsedRealtime() + 1_000)
+            assertEquals(1, interruptions)
+            audioManager.mode = AudioManager.MODE_NORMAL
+            monitoring.poll(SystemClock.elapsedRealtime() + 2_000)
+            assertEquals(1, interruptions)
+        } finally {
+            monitoring.close()
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
+    private fun setAudioFocusOpMode(mode: Int) {
+        val application = RuntimeEnvironment.getApplication()
+        shadowOf(application.getSystemService(AppOpsManager::class.java))
+            .setMode(TAKE_AUDIO_FOCUS_OP, Process.myUid(), application.packageName, mode)
+    }
+
+    private fun flushAudioFocusCommands(player: ExoPlayer) {
+        repeat(2) {
+            assertTrue(player.createMessage { _, _ -> }.send().blockUntilDelivered(10_000L))
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
     fun transientFocusLossPausesCrossfadeAndFocusGainResumesBothPlayers() {
         player.releaseAndAwaitScope()
         Dispatchers.resetMain()
@@ -1229,9 +1433,14 @@ class ExoPlaybackPlayerTest {
     fun screenOffFocusRecoveryResumesAfterScreenTurnsBackOnBeforeRetry() =
         verifyScreenOffFocusRecovery(otherMusicActive = false, wakeBeforeRetry = true)
 
+    @Test
+    fun screenOffFocusRecoveryDoesNotResumeAfterMixedAudioIsEnabled() =
+        verifyScreenOffFocusRecovery(otherMusicActive = false, mixedAudioBeforeRetry = true)
+
     private fun verifyScreenOffFocusRecovery(
         otherMusicActive: Boolean,
         wakeBeforeRetry: Boolean = false,
+        mixedAudioBeforeRetry: Boolean = false,
     ) {
         val screen = shadowOf(RuntimeEnvironment.getApplication().getSystemService(PowerManager::class.java))
         screen.turnScreenOn(false)
@@ -1253,10 +1462,11 @@ class ExoPlaybackPlayerTest {
         assertNotNull(recovery.get(player))
         shadowOf(RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java)).setIsMusicActive(otherMusicActive)
         if (wakeBeforeRetry) screen.turnScreenOn(true)
+        if (mixedAudioBeforeRetry) setAudioFocusOpMode(AppOpsManager.MODE_IGNORED)
 
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
 
-        assertEquals(!otherMusicActive, primary.playWhenReady)
+        assertEquals(!otherMusicActive && !mixedAudioBeforeRetry, primary.playWhenReady)
         player.pause()
     }
 
