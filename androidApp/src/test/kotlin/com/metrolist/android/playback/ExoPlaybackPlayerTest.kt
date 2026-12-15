@@ -1156,12 +1156,29 @@ class ExoPlaybackPlayerTest {
         val audioManager = shadowOf(application.getSystemService(AudioManager::class.java))
         audioManager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         player = ExoPlaybackPlayer(application)
+        val primary = underlyingPlayer()
+        // Keep the real Media3 focus path without relying on Robolectric's AudioTrack output.
+        primary.trackSelectionParameters =
+            primary.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
 
         runBlocking { assertTrue(player.prepareAndPlay(song(), downloadedResource(), resumePlayback = true)) }
-        val primary = underlyingPlayer()
         flushAudioFocusCommands(primary)
         assertFalse(primary.playWhenReady)
         val blockedRequest = checkNotNull(audioManager.lastAudioFocusRequest)
+
+        // Media3 skips focus requests in STATE_IDLE. Let the local source finish preparing before retrying.
+        val preparationStarted = System.nanoTime()
+        val preparationTimeout = Duration.ofSeconds(10).toNanos()
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        while (primary.playbackState == Player.STATE_BUFFERING && System.nanoTime() - preparationStarted < preparationTimeout) {
+            mainLooper.idleFor(Duration.ofMillis(10))
+            flushAudioFocusCommands(primary)
+        }
+        assertEquals(
+            "The local source must be ready before retrying. Player error: ${primary.playerError}",
+            Player.STATE_READY,
+            primary.playbackState,
+        )
 
         setAudioFocusOpMode(AppOpsManager.MODE_ERRORED)
         player.resume()
