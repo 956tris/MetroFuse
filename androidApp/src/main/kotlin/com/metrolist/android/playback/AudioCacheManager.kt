@@ -147,13 +147,26 @@ internal fun downloadFileBaseName(song: SongItem): String {
         .ifBlank { song.id }
 }
 
+internal fun isPluginLocalAudioFile(resource: PlaybackResource): Boolean =
+    resource.isDirectFile &&
+        resource.url.startsWith("file:", ignoreCase = true) &&
+        resource.profileId.isNotBlank() &&
+        resource.profileId != "unknown" &&
+        resource.profileId != "cached-audio" &&
+        resource.profileId != "device-audio" &&
+        resource.clientName != "local"
+
 internal fun cacheableAudioResource(
     resource: PlaybackResource?,
     now: Instant = Clock.System.now(),
 ): PlaybackResource? =
     resource?.takeIf {
-        (it.isDirectFile || it.isSabr) && it.profileId != "cached-audio" && !it.url.startsWith("file:") &&
-            (it.expiresAt?.let { expiry -> expiry > now + 60.seconds } != false)
+        if (isPluginLocalAudioFile(it)) {
+            true
+        } else {
+            (it.isDirectFile || it.isSabr) && it.profileId != "cached-audio" && !it.url.startsWith("file:") &&
+                (it.expiresAt?.let { expiry -> expiry > now + 60.seconds } != false)
+        }
     }
 
 internal fun playbackCaptureDirectory(context: Context): File = File(context.cacheDir, "playback-tee")
@@ -405,8 +418,14 @@ class AudioCacheManager(
                 if (incoming > budget) return@withContext
                 evictIfNeeded(incoming, if (cacheResource.isDirectFile || sabrCapture != null) incoming else 0L)
             }
-            val captureComplete = DirectPlaybackCache.awaitCompletion(cacheResource)
-            if (cacheResource.isDirectFile && cacheResource.contentLengthBytes != null && !captureComplete) return@withContext
+            val isLocalPluginFile = isPluginLocalAudioFile(cacheResource)
+            val isLoopback = DirectPlaybackCache.isLoopbackHttpUrl(cacheResource.url)
+            val captureComplete = if (isLocalPluginFile) false else DirectPlaybackCache.awaitCompletion(cacheResource)
+            if (!isLocalPluginFile && !isLoopback && cacheResource.isDirectFile && cacheResource.contentLengthBytes != null &&
+                !captureComplete
+            ) {
+                return@withContext
+            }
             currentCoroutineContext().ensureActive()
             if (Settings.shared.maxSongCacheSize == 0) return@withContext
             storeAudioFile(
@@ -972,7 +991,9 @@ class AudioCacheManager(
                             existing.mimeType
                         } else if (sabrCapture?.copyTo(tempFile) == true) {
                             checkNotNull(resource.sabrBootstrap).mimeType.substringBefore(';')
-                        } else if ((kind == KIND_DOWNLOAD || autoMix) && resource.url.startsWith("file://", true)) {
+                        } else if ((kind == KIND_DOWNLOAD || autoMix) && resource.url.startsWith("file://", true) ||
+                            isPluginLocalAudioFile(resource)
+                        ) {
                             val source = File(URI(resource.url)).canonicalFile
                             val length = source.length()
                             check(source.isFile && source != tempFile.canonicalFile)
@@ -999,7 +1020,9 @@ class AudioCacheManager(
                             resource.mimeType?.substringBefore(';') ?: "application/octet-stream"
                         } else if (DirectPlaybackCache.copyComplete(resource, tempFile)) {
                             resource.mimeType?.substringBefore(';') ?: "application/octet-stream"
-                        } else if (resource.isDirectFile && resource.contentLengthBytes != null && kind == KIND_CACHE && !autoMix) {
+                        } else if (resource.isDirectFile && resource.contentLengthBytes != null && kind == KIND_CACHE && !autoMix &&
+                            !DirectPlaybackCache.isLoopbackHttpUrl(resource.url)
+                        ) {
                             error("Playback capture is incomplete")
                         } else if (resource.isSabr) {
                             check(allowSabrDownload) { "SABR playback did not reach the cache download threshold" }

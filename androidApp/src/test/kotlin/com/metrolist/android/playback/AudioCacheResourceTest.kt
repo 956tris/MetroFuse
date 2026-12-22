@@ -57,4 +57,34 @@ class AudioCacheResourceTest {
         assertNull(cacheableAudioResource(resource.copy(url = "file:/cached/audio"), now))
         assertNull(cacheableAudioResource(resource.copy(profileId = "cached-audio"), now))
     }
+
+    @Test
+    fun fileCachingAcceptsPluginBufferedFilesAndLoopbackStreams() {
+        val now = Instant.fromEpochSeconds(1_000L)
+        val deezerFlac =
+            PlaybackResource(
+                videoId = "dz:123",
+                url = "file:/data/user/0/app/cache/metrofuse-deezer/track-123.flac",
+                headers = emptyMap(),
+                loudnessDb = null,
+                expiresAt = now - 10.seconds,
+                contentLengthBytes = 25_000_000L,
+                mimeType = "audio/flac",
+                clientName = "deezer",
+                profileId = "deezer",
+            )
+        val deezerMp3 = deezerFlac.copy(url = "file:/data/user/0/app/cache/metrofuse-deezer/track-123.mp3", mimeType = "audio/mpeg")
+        val loopback =
+            deezerFlac.copy(
+                url = "http://127.0.0.1:45678/stream/token",
+                expiresAt = now + 120.seconds,
+            )
+
+        assertSame(deezerFlac, cacheableAudioResource(deezerFlac, now))
+        assertSame(deezerMp3, cacheableAudioResource(deezerMp3, now))
+        assertSame(loopback, cacheableAudioResource(loopback, now))
+        assertNull(cacheableAudioResource(deezerFlac.copy(profileId = "device-audio"), now))
+        assertNull(cacheableAudioResource(deezerFlac.copy(profileId = "cached-audio"), now))
+        assertNull(cacheableAudioResource(deezerFlac.copy(clientName = "local"), now))
+    }
 }
