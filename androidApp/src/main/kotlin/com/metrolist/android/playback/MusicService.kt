@@ -117,6 +117,8 @@ import com.metrolist.shared.playback.findPlaybackHttpStatusCode
 import com.metrolist.shared.playback.observePlaybackCheckpoints
 import com.metrolist.shared.playback.shouldSkipAfterPlaybackFailure
 import com.metrolist.shared.playback.sponsorblock.observeSponsorBlockSkipping
+import com.metrolist.innertubex.extraction.AudioQuality
+import com.metrolist.shared.plugins.PluginServicesStore
 import com.metrolist.shared.plugins.hasManualAudioMatch
 import com.metrolist.shared.scrobble.ScrobbleManager
 import com.metrolist.shared.scrobble.ScrobbleSessions
@@ -252,6 +254,7 @@ class MusicService :
                 writeStoredValue = { Settings.shared.persistentPlaybackState = it },
             )
         private var finalPlaybackPersistence: Job? = null
+        private var fastStartUpgradeJob: Job? = null
         private const val TAG = "MusicService"
         private const val MUSIC_VIDEO_TAG = "MusicVideo"
         const val ACTION_OPEN_PLAYER = "action_open_player"
@@ -1800,9 +1803,44 @@ class MusicService :
                         errorReason = resolveTimeoutMessage,
                         failure = TimeoutException("Queue stream resolution exceeded its 30000ms deadline"),
                     )
-                var result =
-                    selection.cachedAudio?.let { PlaybackFetchResult(resource = it) }
-                        ?: resolveWithinBudget()
+        val quality = playbackAudioQuality()
+        val fastPlan =
+            if (
+                selection.cachedAudio == null &&
+                !wantVideo &&
+                !playbackSong.isLocal &&
+                !playbackSong.id.startsWith("local_") &&
+                canUseAudioCache(playbackSong.id) &&
+                stagedShouldCommit == null &&
+                PlaybackNetworkStateStore.current.connected
+            ) {
+                PluginServicesStore.current?.fastStartPlan(playbackSong.id, playbackSong, quality)
+            } else {
+                null
+            }
+        val fastResource =
+            if (fastPlan != null) {
+                withQueuePlaybackResolveDeadline(resolveBudget.deadlineAtMs, SystemClock::elapsedRealtime) {
+                    try {
+                        PluginServicesStore.current?.resolveProviders(
+                            playbackSong.id,
+                            playbackSong,
+                            quality,
+                            setOf(fastPlan.fastProviderId),
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            } else {
+                null
+            }
+        var result =
+            selection.cachedAudio?.let { PlaybackFetchResult(resource = it) }
+                ?: fastResource?.let { PlaybackFetchResult(resource = it) }
+                ?: resolveWithinBudget()
                 while (
                     result.resource == null &&
                     result.failure != null &&
@@ -1926,6 +1964,15 @@ class MusicService :
                                 PlaybackRecoveryBudget.starting(SystemClock.elapsedRealtime()).copy(
                                     urlRefreshesRemaining = budget.urlRefreshesRemaining,
                                 )
+                        }
+                        if (fastPlan != null && fastResource != null && resource === fastResource && !resource.hasVideo && !resource.isLive) {
+                            scheduleFastStartUpgrade(
+                                playbackSong,
+                                quality,
+                                fastPlan.upgradeProviderIds,
+                                player.currentPlaybackInstanceId,
+                                player.latestQueuePlaybackRequestId,
+                            )
                         }
                         return@withQueueLoading true
                     }
@@ -2969,7 +3016,62 @@ class MusicService :
         taskRemoved.value = true
     }
 
+    private fun scheduleFastStartUpgrade(
+        song: SongItem,
+        quality: AudioQuality,
+        upgradeProviderIds: List<String>,
+        playbackInstanceId: Long,
+        queueRequestId: Long,
+    ) {
+        fastStartUpgradeJob?.cancel()
+        if (upgradeProviderIds.isEmpty()) return
+        fastStartUpgradeJob =
+            serviceScope.launch(Dispatchers.IO) {
+                val upgraded =
+                    try {
+                        PluginServicesStore.current?.resolveProviders(
+                            song.id,
+                            song,
+                            quality,
+                            upgradeProviderIds.toSet(),
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Timber.w(error, "Fast-start upgrade resolve failed for %s", song.id)
+                        null
+                    } ?: return@launch
+                if (upgraded.url == player.currentPlaybackResource.value?.url) return@launch
+                val isStillCurrent = {
+                    player.currentPlaybackInstanceId == playbackInstanceId &&
+                        player.latestQueuePlaybackRequestId == queueRequestId &&
+                        player.currentSong.value?.id == song.id &&
+                        !transitions.isCrossfading &&
+                        !castManager.state.value.isConnected &&
+                        !AndroidDeviceConnect.manager.remote.isFollowing
+                }
+                if (!isStillCurrent()) return@launch
+                val swapped =
+                    player.prepareAndPlay(
+                        song = song,
+                        resource = upgraded,
+                        positionMs = player.getRealtimePositionMs(),
+                        resumePlayback = player.wantsPlayback,
+                        positionMsProvider = player::getRealtimePositionMs,
+                        playWhenReadyProvider = { player.wantsPlayback },
+                        shouldCommit = isStillCurrent,
+                        recoveryPlaybackInstanceId = playbackInstanceId,
+                        seekSource = PlaybackSeekSource("recovery", mapOf("reason" to "fast_start_upgrade")),
+                    )
+                if (swapped) {
+                    Timber.i("Seamlessly upgraded %s to %s", song.id, upgraded.clientName ?: "preferred source")
+                }
+            }
+    }
+
     override fun onDestroy() {
+        fastStartUpgradeJob?.cancel()
+        fastStartUpgradeJob = null
         playbackBenchmark.cancel()
         if (!::player.isInitialized) {
             podcastWriterScope.cancel()

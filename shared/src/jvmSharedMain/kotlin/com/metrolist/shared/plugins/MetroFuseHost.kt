@@ -58,6 +58,7 @@ import dev.metrofuse.api.PlaybackState
 import dev.metrofuse.api.Player
 import dev.metrofuse.api.QualityPreference
 import dev.metrofuse.api.QualityPreset
+import dev.metrofuse.api.StreamDescriptor
 import dev.metrofuse.api.SearchRequest
 import dev.metrofuse.api.SongVoteRequest
 import dev.metrofuse.api.StreamTransport
@@ -882,6 +883,54 @@ object MetroFuseHost : PluginServices {
             preset = runCatching { QualityPreset.valueOf(Settings.shared.audioQuality) }.getOrDefault(QualityPreset.AUTO),
         )
 
+    private fun toQualityPreference(quality: AudioQuality): QualityPreference =
+        QualityPreference(
+            preset =
+                when (quality) {
+                    AudioQuality.AUTO -> QualityPreset.AUTO
+                    AudioQuality.LOW -> QualityPreset.LOW
+                    AudioQuality.HIGH -> QualityPreset.HIGH
+                    AudioQuality.MP4 -> QualityPreset.MP4
+                },
+        )
+
+    override fun fastStartPlan(
+        id: String,
+        song: SongItem?,
+        quality: AudioQuality,
+    ): FastStartUpgradePlan? {
+        if (Settings.shared.offlineMode || !ready.isCompleted) return null
+        if (effectiveMusicFrontendOwner().isEmpty()) return null
+        if (audioMatch(id) != null) return null
+        val identity = identities[id] ?: trackIdentity(id)
+        val plan = runtime.pipelines.audioFastStartPlan(AudioQuery(identity, platform, toQualityPreference(quality)), includeBuiltin = false)
+            ?: return null
+        return FastStartUpgradePlan(plan.fastProviderId, plan.upgradeProviderIds)
+    }
+
+    override suspend fun resolveProviders(
+        id: String,
+        song: SongItem?,
+        quality: AudioQuality,
+        providerIds: Set<String>,
+        refresh: Boolean,
+    ): PlaybackResource? {
+        if (Settings.shared.offlineMode || providerIds.isEmpty()) return null
+        ready.await()
+        if (effectiveMusicFrontendOwner().isEmpty()) return null
+        song?.let(::remember)
+        if (refresh) runtime.pipelines.invalidateCaches()
+        val identity = identities[id] ?: trackIdentity(id)
+        val result =
+            runtime.pipelines.audio(
+                AudioQuery(identity, platform, toQualityPreference(quality)),
+                includeBuiltin = false,
+                onlyProviders = providerIds,
+            )
+        val descriptor = result.stream ?: return null
+        return toPlaybackResource(id, song, descriptor)
+    }
+
     override suspend fun resolve(
         id: String,
         song: SongItem?,
@@ -895,16 +944,7 @@ object MetroFuseHost : PluginServices {
         song?.let(::remember)
         if (refresh) runtime.pipelines.invalidateCaches()
         val identity = identities[id] ?: trackIdentity(id)
-        val preference =
-            QualityPreference(
-                preset =
-                    when (quality) {
-                        AudioQuality.AUTO -> QualityPreset.AUTO
-                        AudioQuality.LOW -> QualityPreset.LOW
-                        AudioQuality.HIGH -> QualityPreset.HIGH
-                        AudioQuality.MP4 -> QualityPreset.MP4
-                    },
-            )
+        val preference = toQualityPreference(quality)
         val result =
             audioMatch(id)?.let { match ->
                 if (match.provider in excludedProviders ||
@@ -919,6 +959,14 @@ object MetroFuseHost : PluginServices {
                 excludedProviders = excludedProviders,
             )
         val descriptor = result.stream ?: return null
+        return toPlaybackResource(id, song, descriptor)
+    }
+
+    private fun toPlaybackResource(
+        id: String,
+        song: SongItem?,
+        descriptor: StreamDescriptor,
+    ): PlaybackResource? {
         if (effectiveMusicFrontendOwner().isEmpty()) return null
         val provider = descriptor.attributes["providerId"] ?: error("Audio provider identity missing")
         require(

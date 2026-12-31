@@ -7,7 +7,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToLong
+
+data class AudioFastStartPlan(
+    val fastProviderId: String,
+    val upgradeProviderIds: List<String>,
+)
 
 object MetadataMapping {
     fun fromTrack(
@@ -152,6 +159,76 @@ class ProviderPipelines(
     private val catalogRecommendations = CatalogRecommendations(registry, now)
     private val catalogLibrary = CatalogLibrary(registry, now)
     private val cacheRevision = AtomicLong()
+    private val audioSpeedEwma = ConcurrentHashMap<String, Double>()
+
+    fun audioSpeedMs(providerId: String): Long? = audioSpeedEwma[providerId]?.roundToLong()?.takeIf { it > 0L }
+
+    /**
+     * Computes a sequential (non-racing) fast-start + background lossless upgrade plan.
+     * Returns null when the top provider is non-lossless, already fast (<= 900ms), or pinned manually.
+     */
+    fun audioFastStartPlan(
+        query: AudioQuery,
+        includeBuiltin: Boolean = false,
+        excludedProviders: Set<String> = emptySet(),
+    ): AudioFastStartPlan? {
+        val policy = audioPolicy.value
+        if (query.sourceId != null || policy.preferredSource != null) return null
+        if (query.quality.preset == QualityPreset.LOW || query.quality.preset == QualityPreset.MP4 || query.quality.maxBitrate != null) {
+            return null
+        }
+        val candidates =
+            registry.audioSources().filter { entry ->
+                (includeBuiltin || entry.owner != "builtin") &&
+                    entry.id !in excludedProviders &&
+                    entry.provider.capabilities.requirements
+                        .none { it.startsWith("platform:") && it != "platform:${query.platform}" }
+            }
+        if (candidates.size < 2) return null
+        val top = candidates.first()
+        if (!isLosslessAudioCapabilities(top.provider.capabilities)) return null
+        val topMeasured = audioSpeedMs(top.id)
+        if (topMeasured != null && topMeasured <= FAST_TOP_THRESHOLD_MS) return null
+        val topEstimate = topMeasured ?: DEFAULT_LOSSLESS_ESTIMATE_MS
+        val ownerHint = query.identity.identifiers["pluginOwner"] ?: query.identity.canonicalId.substringBefore(':', "")
+        val fastest =
+            candidates
+                .drop(1)
+                .filterNot { isLosslessAudioCapabilities(it.provider.capabilities) }
+                .map { entry ->
+                    val measured = audioSpeedMs(entry.id)
+                    val est =
+                        measured
+                            ?: if (ownerHint.isNotBlank() && (entry.owner == ownerHint || entry.id.startsWith(ownerHint))) {
+                                DEFAULT_OWNER_ESTIMATE_MS
+                            } else {
+                                DEFAULT_FAST_ESTIMATE_MS
+                            }
+                    entry to est
+                }.minByOrNull { it.second }
+                ?: return null
+        if (fastest.second + FAST_START_MIN_SAVINGS_MS >= topEstimate) return null
+        val fastIndex = candidates.indexOfFirst { it.id == fastest.first.id }
+        if (fastIndex <= 0) return null
+        val upgrades = candidates.take(fastIndex).map { it.id }
+        return if (upgrades.isEmpty()) null else AudioFastStartPlan(fastest.first.id, upgrades)
+    }
+
+    private fun isLosslessAudioCapabilities(capabilities: AudioCapabilities): Boolean {
+        val tokens = (capabilities.codecs + capabilities.formats).map { it.lowercase(Locale.ROOT) }
+        return tokens.any {
+            it.contains("flac") || it.contains("alac") || it.contains("lossless") || it.contains("wav") || it.contains("aiff")
+        }
+    }
+
+    companion object {
+        private const val SPEED_EWMA_ALPHA = 0.35
+        private const val FAST_TOP_THRESHOLD_MS = 900L
+        private const val FAST_START_MIN_SAVINGS_MS = 400L
+        private const val DEFAULT_LOSSLESS_ESTIMATE_MS = 2800L
+        private const val DEFAULT_FAST_ESTIMATE_MS = 1200L
+        private const val DEFAULT_OWNER_ESTIMATE_MS = 600L
+    }
 
     fun invalidateCaches() {
         cacheRevision.incrementAndGet()
@@ -169,6 +246,12 @@ class ProviderPipelines(
         start: Long,
         attempt: Int = 0,
     ) {
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000.0
+        if (point == "audio.resolve" && outcome == "SUCCESS" && elapsedMs > 0.0) {
+            audioSpeedEwma.compute(id) { _, prev ->
+                if (prev == null) elapsedMs else prev * (1.0 - SPEED_EWMA_ALPHA) + elapsedMs * SPEED_EWMA_ALPHA
+            }
+        }
         diagnostics.update {
             (
                 it +
@@ -176,7 +259,7 @@ class ProviderPipelines(
                         point,
                         id,
                         outcome,
-                        (System.nanoTime() - start) / 1_000_000.0,
+                        elapsedMs,
                         attempt,
                     )
             ).takeLast(128)
@@ -312,7 +395,8 @@ class ProviderPipelines(
         query: AudioQuery,
         includeBuiltin: Boolean = true,
         excludedProviders: Set<String> = emptySet(),
-    ): AudioResult = audioInternal(query, includeBuiltin, excludedProviders, allowFallback = true)
+        onlyProviders: Set<String>? = null,
+    ): AudioResult = audioInternal(query, includeBuiltin, excludedProviders, allowFallback = true, onlyProviders = onlyProviders)
 
     private suspend fun lookupAudioTrack(
         identity: TrackIdentity,
@@ -339,11 +423,18 @@ class ProviderPipelines(
         includeBuiltin: Boolean,
         excludedProviders: Set<String>,
         allowFallback: Boolean = true,
+        onlyProviders: Set<String>? = null,
     ): AudioResult =
         withContext(Dispatchers.Default) {
             val policy = audioPolicy.value
             val candidates =
-                registry.audioSources().filter { (includeBuiltin || it.owner != "builtin") && it.id !in excludedProviders }.let { entries ->
+                registry
+                    .audioSources()
+                    .filter {
+                        (includeBuiltin || it.owner != "builtin") &&
+                            it.id !in excludedProviders &&
+                            (onlyProviders == null || it.id in onlyProviders)
+                    }.let { entries ->
                     (
                         query.sourceId
                             ?: policy.preferredSource

@@ -26,9 +26,29 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 
+/** Sequential fast-start plan: play [fastProviderId] immediately, then upgrade via [upgradeProviderIds]. */
+data class FastStartUpgradePlan(
+    val fastProviderId: String,
+    val upgradeProviderIds: List<String>,
+)
+
 /** Optional platform bridge. Platforms without a plugin runtime retain upstream behavior. */
 interface PluginServices {
     suspend fun awaitReady() {}
+
+    fun fastStartPlan(
+        id: String,
+        song: SongItem?,
+        quality: AudioQuality,
+    ): FastStartUpgradePlan? = null
+
+    suspend fun resolveProviders(
+        id: String,
+        song: SongItem?,
+        quality: AudioQuality,
+        providerIds: Set<String>,
+        refresh: Boolean = false,
+    ): PlaybackResource? = null
 
     val canMatchAudio: Boolean get() = false
     val audioMatchingController: PlaybackController? get() = null

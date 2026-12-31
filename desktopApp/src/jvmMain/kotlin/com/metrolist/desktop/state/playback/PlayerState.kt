@@ -685,6 +685,8 @@ object PlayerState {
         automaticCacheAllowedForCurrentTrack = allowAutomaticCache
         playbackTransitionJob?.cancel()
         automaticCacheJob?.cancel()
+        fastStartUpgradeJob?.cancel()
+        fastStartUpgradeJob = null
         if (!preservePreparedNext) transitions.cancel()
         streamRecoveryBudgets.clear()
         attestationRecovery.clear()
@@ -2869,6 +2871,56 @@ object PlayerState {
 
     private suspend fun playbackFetchErrorMessage(error: Throwable): String = getString(error.playbackErrorResource(AuthState.isSignedIn))
 
+    private var fastStartUpgradeJob: Job? = null
+
+    private fun scheduleFastStartUpgrade(
+        song: SongItem,
+        quality: AudioQuality,
+        upgradeProviderIds: List<String>,
+        generation: Long,
+        playbackInstanceId: Long,
+    ) {
+        fastStartUpgradeJob?.cancel()
+        if (upgradeProviderIds.isEmpty()) return
+        fastStartUpgradeJob =
+            scope.launch(Dispatchers.IO) {
+                val upgraded =
+                    try {
+                        PluginServicesStore.current
+                            ?.resolveProviders(song.id, song, quality, upgradeProviderIds.toSet())
+                            ?.copy(videoId = song.id)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Logger.w("PlayerState", "Fast-start upgrade resolve failed for ${song.id}: ${error.message}")
+                        null
+                    } ?: return@launch
+                if (upgraded.url == player.currentPlaybackResource.value?.url) return@launch
+                val isStillCurrent = {
+                    playbackTransitionGeneration == generation &&
+                        player.currentPlaybackInstanceId == playbackInstanceId &&
+                        currentTrack?.id == song.id &&
+                        !deviceConnect.isActive &&
+                        !isListenTogetherGuest()
+                }
+                if (!isStillCurrent()) return@launch
+                val swapped =
+                    player.playRecovered(
+                        song = song,
+                        resource = upgraded,
+                        positionMs = player.currentPlaybackPositionMs().coerceAtLeast(0L),
+                        resumePlayback = player.wantsPlayback,
+                        handoffPosition = { it },
+                        shouldCommit = isStillCurrent,
+                        recoveryPlaybackInstanceId = playbackInstanceId,
+                        warmReplacement = true,
+                    )
+                if (swapped) {
+                    Logger.i("PlayerState", "Seamlessly upgraded ${song.id} to ${upgraded.clientName ?: "preferred source"}")
+                }
+            }
+    }
+
     private var audioMatchReloadRequest: Pair<Long, String>? = null
 
     val canRematchAudio: Boolean
@@ -3137,7 +3189,34 @@ object PlayerState {
                 attachBackgroundVideoResource(playableTrack, generation)
                 Logger.i("PlayerState", "Started cached playback (suspend)")
             } else {
-                val resource = fetchPlaybackResource(playableTrack, showError = true)
+                val quality = playbackAudioQuality()
+                val fastPlan =
+                    if (
+                        !playableTrack.isLocal &&
+                        !playableTrack.id.startsWith("local_") &&
+                        !playableTrack.isVideoSong &&
+                        !UiState.showVideoViewer &&
+                        !UiState.showVideoFullscreen &&
+                        !isVideoActive &&
+                        !keepsCanonicalMedia() &&
+                        canUseAudioCache(playableTrack.id)
+                    ) {
+                        PluginServicesStore.current?.fastStartPlan(playableTrack.id, playableTrack, quality)
+                    } else {
+                        null
+                    }
+                val fastResource =
+                    if (fastPlan != null) {
+                        PluginServicesStore.current?.resolveProviders(
+                            playableTrack.id,
+                            playableTrack,
+                            quality,
+                            setOf(fastPlan.fastProviderId),
+                        )?.copy(videoId = playableTrack.id)
+                    } else {
+                        null
+                    }
+                val resource = fastResource ?: fetchPlaybackResource(playableTrack, showError = true)
                 if (resource != null && isCurrent()) {
                     val liveTrack =
                         if (resource.isLive && !playableTrack.isLive) {
@@ -3152,6 +3231,15 @@ object PlayerState {
                             if (isCurrent()) video.setResolving(false)
                         }
                         return@withTrackedPlaybackTransition false
+                    }
+                    if (fastPlan != null && fastResource != null && !resource.hasVideo && !resource.isLive) {
+                        scheduleFastStartUpgrade(
+                            liveTrack,
+                            quality,
+                            fastPlan.upgradeProviderIds,
+                            generation,
+                            player.currentPlaybackInstanceId,
+                        )
                     }
                     if (resource.hasVideo) {
                         withContext(Dispatchers.Main) {
