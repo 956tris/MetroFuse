@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.metrolist.desktop.utils.AppLogger
+import com.metrolist.desktop.utils.DesktopNativeCrashStore
 import com.metrolist.desktop.utils.readLogTail
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.app_logs
@@ -46,26 +47,45 @@ import com.metrolist.shared.generated.resources.error_with_message
 import com.metrolist.shared.generated.resources.export_logs
 import com.metrolist.shared.generated.resources.failed_to_export_logs
 import com.metrolist.shared.generated.resources.failed_to_load_logs
+import com.metrolist.shared.generated.resources.jvm_fatal_report_found
 import com.metrolist.shared.generated.resources.logs_exported_to
 import com.metrolist.shared.generated.resources.no_logs_available
+import com.metrolist.shared.generated.resources.settings_open_log_folder
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.ContainedLoadingIndicator
 import com.metrolist.shared.ui.utils.DragScrollableColumn
+import com.metrolist.shared.utils.OsUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
+import java.awt.Desktop
+
+internal fun openApplicationLogFolder() {
+    runCatching { Desktop.getDesktop().open(AppLogger.getLogDirectory()) }
+}
 
 @Composable
 fun ApplicationLogsDialog(onDismiss: () -> Unit) {
     var logContent by remember { mutableStateOf<String?>(null) }
+    var fatalReportName by remember { mutableStateOf<String?>(null) }
     var isExportingLogs by remember { mutableStateOf(false) }
     var exportMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
+        if (OsUtil.isWindows) {
+            fatalReportName =
+                withContext(Dispatchers.IO) {
+                    try {
+                        DesktopNativeCrashStore(AppLogger.getLogDirectory()).latestReportName()
+                    } catch (_: SecurityException) {
+                        null
+                    }
+                }
+        }
         logContent =
             try {
                 withContext(Dispatchers.IO) {
@@ -92,6 +112,23 @@ fun ApplicationLogsDialog(onDismiss: () -> Unit) {
         title = { Text(stringResource(Res.string.app_logs)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                fatalReportName?.let { filename ->
+                    Column {
+                        Text(
+                            stringResource(Res.string.jvm_fatal_report_found, filename),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                        TextButton(
+                            onClick = ::openApplicationLogFolder,
+                            enabled = Desktop.isDesktopSupported(),
+                            shapes = ButtonDefaults.shapes(),
+                        ) {
+                            Text(stringResource(Res.string.settings_open_log_folder))
+                        }
+                    }
+                }
+
                 exportMessage?.let {
                     Text(
                         it,

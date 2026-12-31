@@ -11,9 +11,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -70,6 +72,9 @@ class DesktopLocalMusicScannerTest {
                 val scan = scanner.scan(listOf(directory))
                 assertEquals(listOf(good.canonicalFile.toURI().toASCIIString()), scan.tracks.map { it.uri })
                 assertEquals(listOf(bad.canonicalPath), scan.unreadablePaths)
+                val missingUri = directory.resolve("missing.wav").toURI().toASCIIString()
+                assertEquals(setOf(missingUri), scan.confirmedMissingFiles(listOf(missingUri)) { true })
+                assertTrue(scan.copy(metadataReadAborted = true).confirmedMissingFiles(listOf(missingUri)) { true }.isEmpty())
             } finally {
                 directory.deleteRecursively()
             }
@@ -210,7 +215,7 @@ class DesktopLocalMusicScannerTest {
         try {
             val wave = taggedWave()
             repeat(160) { root.resolve("$it.wav").writeBytes(wave) }
-            suspend fun scan(workers: Int) = DesktopLocalMusicScanner(workers).scan(listOf(root)).tracks
+            suspend fun scan(workers: Int) = DesktopLocalMusicScanner(workers, DesktopLocalMusicMetadata()::read).scan(listOf(root)).tracks
             val expected = scan(1)
             assertEquals(160, expected.size)
             assertEquals(expected, scan(4))
@@ -227,6 +232,45 @@ class DesktopLocalMusicScannerTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun packagedMetadataWorkerReadsGeneratedAudio() =
+        runBlocking {
+            val executable = System.getenv("METROFUSE_PACKAGED_METADATA_TEST_EXE") ?: return@runBlocking
+            assertTrue(File(executable).isFile)
+            val root = Files.createTempDirectory("metrofuse-isolated-scan-test-").toFile()
+            try {
+                val corrupt = root.resolve("broken # + %.wav").apply { writeText("Not audio") }
+                val audio = root.resolve("generated # + % é.wav").apply { writeBytes(taggedWave()) }
+                val options = mapOf(
+                    "XDG_CACHE_HOME" to root.resolve("cache").path,
+                    "XDG_CONFIG_HOME" to root.resolve("config").path,
+                    "XDG_DATA_HOME" to root.resolve("data").path,
+                    "XDG_STATE_HOME" to root.resolve("state").path,
+                )
+                val children = mutableListOf<ProcessHandle>()
+                val isolated = WindowsLocalMusicMetadataWorker(start = {
+                    startLocalMetadataProcess(it, executable, options) { process -> children += process }
+                })
+                isolated.use { worker ->
+                    assertFailsWith<IOException> { worker.read(corrupt) }
+                    val track = assertNotNull(worker.read(audio))
+                    assertEquals("Offline song", track.title)
+                    assertEquals("Local artist", track.artist)
+                    assertEquals(2, track.durationSeconds)
+                    val first = children.single()
+                    first.destroyForcibly()
+                    first.onExit().get(5, TimeUnit.SECONDS)
+                    assertFailsWith<IOException> { worker.read(audio) }
+                    assertEquals(track, worker.read(audio))
+                    assertEquals(2, children.size)
+                }
+                assertTrue(children.none(ProcessHandle::isAlive))
+                assertFalse(root.resolve("state/metrolist/logs/session-running.txt").exists())
+            } finally {
+                root.deleteRecursively()
+            }
+        }
 
     private fun taggedWave(): ByteArray {
         val sampleBytes = 8_000 * 2 * 2

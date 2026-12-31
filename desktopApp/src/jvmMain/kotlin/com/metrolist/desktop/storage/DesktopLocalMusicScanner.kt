@@ -5,6 +5,7 @@ import com.metrolist.shared.local.MAX_LOCAL_LYRICS_LENGTH
 import com.metrolist.shared.local.parseLocalReplayGain
 import com.metrolist.shared.local.parseLocalTrackNumber
 import com.metrolist.shared.playback.ffmpeg.FFmpegFrameGrabber
+import com.metrolist.shared.utils.OsUtil
 import com.metrolist.shared.utils.XdgUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -50,11 +51,12 @@ internal data class DesktopLocalMusicScan(
     val skippedUnchangedCount: Int = 0,
     val scannedRoots: Set<Path> = emptySet(),
     val observedUris: Set<String> = emptySet(),
+    val metadataReadAborted: Boolean = false,
 )
 
 internal class DesktopLocalMusicScanner(
     private val metadataParallelism: Int = 4,
-    private val metadata: (File, Job?) -> LocalTrack? = DesktopLocalMusicMetadata()::read,
+    private val metadata: ((File, Job?) -> LocalTrack?)? = null,
 ) {
     private data class Candidate(val file: File, val uri: String, val lastModified: Long)
 
@@ -146,35 +148,56 @@ internal class DesktopLocalMusicScanner(
                 )
             }
             val tracks = mutableListOf<LocalTrack>()
-            val dispatcher = Dispatchers.IO.limitedParallelism(metadataParallelism)
-            for (batch in candidates.chunked(METADATA_BATCH_SIZE)) {
-                val results =
-                    coroutineScope {
-                        batch
-                            .map { candidate ->
-                                async(dispatcher) {
-                                    ensureActive()
-                                    try {
-                                        val track =
-                                            metadata(candidate.file, coroutineContext[Job])
-                                                ?.takeIf { it.durationSeconds >= minimumDurationSeconds }
-                                                ?.copy(uri = candidate.uri, dateModifiedMillis = candidate.lastModified.takeIf { it > 0 })
-                                        track to null
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        null to candidate.file.absolutePath
-                                    }
-                                }
-                            }.awaitAll()
+            val worker = if (metadata == null && OsUtil.isWindows) WindowsLocalMusicMetadataWorker() else null
+            try {
+                if (worker != null) {
+                    for (candidate in candidates) {
+                        context.ensureActive()
+                        try {
+                            worker.read(candidate.file)?.accepted(candidate, minimumDurationSeconds)?.let(tracks::add)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: IOException) {
+                            failures += candidate.file.absolutePath
+                        }
+                        if (worker.unavailable) break
                     }
-                results.forEach { (track, failedPath) ->
-                    if (track != null) tracks += track
-                    if (failedPath != null) failures += failedPath
+                } else {
+                    val readMetadata = metadata ?: DesktopLocalMusicMetadata()::read
+                    val dispatcher = Dispatchers.IO.limitedParallelism(metadataParallelism)
+                    for (batch in candidates.chunked(METADATA_BATCH_SIZE)) {
+                        val results =
+                            coroutineScope {
+                                batch
+                                    .map { candidate ->
+                                        async(dispatcher) {
+                                            ensureActive()
+                                            try {
+                                                readMetadata(candidate.file, coroutineContext[Job])
+                                                    ?.accepted(candidate, minimumDurationSeconds) to null
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (_: Exception) {
+                                                null to candidate.file.absolutePath
+                                            }
+                                        }
+                                    }.awaitAll()
+                            }
+                        results.forEach { (track, failedPath) ->
+                            if (track != null) tracks += track
+                            if (failedPath != null) failures += failedPath
+                        }
+                    }
                 }
+            } finally {
+                worker?.close()
             }
-            DesktopLocalMusicScan(tracks, failures.distinct(), skippedUnchanged, scannedRoots, observedUris)
+            DesktopLocalMusicScan(tracks, failures.distinct(), skippedUnchanged, scannedRoots, observedUris, worker?.unavailable == true)
         }
+
+    private fun LocalTrack.accepted(candidate: Candidate, minimumDurationSeconds: Int): LocalTrack? =
+        takeIf { durationSeconds >= minimumDurationSeconds }
+            ?.copy(uri = candidate.uri, dateModifiedMillis = candidate.lastModified.takeIf { it > 0 })
 
     companion object {
         private val SKIPPED_DIRECTORIES = setOf(".git", "node_modules")
@@ -188,6 +211,7 @@ internal fun DesktopLocalMusicScan.confirmedMissingFiles(
     knownUris: Iterable<String>,
     includesFolder: (String) -> Boolean,
 ): Set<String> {
+    if (metadataReadAborted) return emptySet()
     val failed = unreadablePaths.map { path ->
         val file = File(path)
         runCatching { file.canonicalFile.toPath() }.getOrElse { file.toPath().toAbsolutePath().normalize() }

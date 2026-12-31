@@ -282,7 +282,7 @@ fun SettingsOverlay(colorScheme: ColorScheme) {
                 title = stringResource(Res.string.settings_open_log_folder),
                 description = stringResource(Res.string.settings_log_directory_summary),
                 enabled = Desktop.isDesktopSupported(),
-                onClick = { runCatching { Desktop.getDesktop().open(AppLogger.getLogDirectory()) } },
+                onClick = ::openApplicationLogFolder,
             ),
         )
 

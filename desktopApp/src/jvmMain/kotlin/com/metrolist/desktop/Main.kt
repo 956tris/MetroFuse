@@ -100,6 +100,7 @@ import com.metrolist.desktop.storage.DesktopLocalMusicLibrary
 import com.metrolist.desktop.storage.DownloadManager
 import com.metrolist.desktop.storage.DownloadState
 import com.metrolist.desktop.storage.SongCacheManager
+import com.metrolist.desktop.storage.runLocalMetadataWorkerMode
 import com.metrolist.desktop.ui.DesktopDensityProvider
 import com.metrolist.desktop.ui.components.DesktopMenuBar
 import com.metrolist.desktop.ui.components.DesktopPlayerVisibility
@@ -738,6 +739,7 @@ fun main() {
 }
 
 fun main(args: Array<String>) {
+    if (runLocalMetadataWorkerMode(args)) return
     runCatching { System.getProperty("metrolist.cds.cache")?.let { File(it).mkdirs() } }
     startup.trace("main")
     val recoveryIndex = args.indexOf(DesktopCrashRecovery.ARGUMENT)

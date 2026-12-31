@@ -17,10 +17,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.Serializable
 import kotlin.io.encoding.Base64
 import kotlin.time.Clock
 import kotlin.time.Instant
 
+@Serializable
 data class LocalTrack(
     val uri: String,
     val title: String,
@@ -185,7 +187,7 @@ class LocalLibraryImporter(
     ) {
         val lyricsById =
             tracks.mapNotNull { track ->
-                track.lyrics?.removePrefix("\uFEFF")?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_LOCAL_LYRICS_LENGTH }
+                normalizedLocalLyrics(track.lyrics)
                     ?.let { track.uri to it }
             }.toMap()
         val existing = lyricsById.keys.chunked(BATCH_SIZE).flatMap { dao.localScanLyrics(it) }.associateBy(LyricsEntity::id)
@@ -231,6 +233,15 @@ class LocalMusicScanFilters(
 }
 
 const val MAX_LOCAL_LYRICS_LENGTH = 256 * 1024
+
+fun normalizedLocalLyrics(lyrics: String?): String? {
+    if (lyrics == null) return null
+    var start = if (lyrics.startsWith('\uFEFF')) 1 else 0
+    var end = lyrics.length
+    while (start < end && lyrics[start].isWhitespace()) start++
+    while (start < end && lyrics[end - 1].isWhitespace()) end--
+    return if (end - start in 1..MAX_LOCAL_LYRICS_LENGTH) lyrics.substring(start, end) else null
+}
 private const val BATCH_SIZE = 900
 
 fun parseLocalTrackNumber(value: String?): Int? =

@@ -38,10 +38,7 @@ internal class DesktopNativeCrashStore(
         val previous = marker.takeIf(File::isFile)?.let { readPrefix(it, 1024) }
         marker.writeText(description)
         val crashes =
-            directory
-                .listFiles()
-                .orEmpty()
-                .filter { it.isFile && it.name.matches(Regex("hs_err_pid[0-9]+\\.log")) }
+            reportFiles()
                 .sortedByDescending(File::lastModified)
                 .asSequence()
                 .mapNotNull { file ->
@@ -57,6 +54,8 @@ internal class DesktopNativeCrashStore(
         return if (previous != null || crashes.isNotEmpty()) PreviousDesktopExit(previous, crashes) else null
     }
 
+    fun latestReportName(): String? = reportFiles().maxByOrNull(File::lastModified)?.name
+
     fun acknowledge(exit: PreviousDesktopExit) {
         exit.crashes.forEach { File(directory, "${it.file.name}.reported").writeText(it.fingerprint) }
     }
@@ -64,6 +63,9 @@ internal class DesktopNativeCrashStore(
     fun cleanExit() {
         check(!marker.exists() || marker.delete()) { "Cannot remove desktop session marker" }
     }
+
+    private fun reportFiles(): List<File> =
+        directory.listFiles().orEmpty().filter { it.isFile && it.name.matches(hotSpotReportName) }
 
     private fun readPrefix(
         file: File,
@@ -80,6 +82,8 @@ internal class DesktopNativeCrashStore(
             String(buffer, 0, count)
         }
 }
+
+private val hotSpotReportName = Regex("hs_err_pid[0-9]+\\.log")
 
 internal fun summarizeHotspotCrash(text: String): String {
     // Keep the fatal header and native stack, never VM arguments, environment or memory dumps.

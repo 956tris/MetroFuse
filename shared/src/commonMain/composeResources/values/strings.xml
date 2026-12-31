@@ -3577,6 +3577,8 @@
     <string name="settings_view_application_logs">View application logs</string>
     <!-- Translators: Imperative action label for open log folder in the settings. -->
     <string name="settings_open_log_folder">Open log folder</string>
+    <!-- %1$s is the filename of the locally stored JVM fatal error report. -->
+    <string name="jvm_fatal_report_found">The Java runtime saved a crash report named %1$s.</string>
     <!-- Translators: Option or section label for color in the settings. -->
     <string name="settings_theme_color">Theme color</string>
     <!-- Translators: Supporting text beneath the color option in the settings. -->
