@@ -553,8 +553,9 @@ object SongCacheManager {
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
+                    val isLoopback = resource != null && DirectPlaybackCache.isLoopbackHttpUrl(resource.url)
                     if (resource != null && resource.isDirectFile && resource.contentLengthBytes != null &&
-                        !DirectPlaybackCache.awaitCompletion(resource)
+                        !isLoopback && !DirectPlaybackCache.awaitCompletion(resource)
                     ) {
                         return@launch
                     }
@@ -598,7 +599,10 @@ object SongCacheManager {
                                     cacheFile(DownloadManager.fileKey(targetSong.id) + extension(cacheResource.mimeType, false))
                                 } else if (cacheResource.isSabr) {
                                     fetchSabr(cacheResource, targetSong.id, cacheBudget, awaitReady, autoMix)
-                                } else if (cacheResource.isDirectFile && (autoMix || cacheResource.contentLengthBytes == null)) {
+                                } else if (cacheResource.isDirectFile &&
+                                    (autoMix || cacheResource.contentLengthBytes == null ||
+                                        DirectPlaybackCache.isLoopbackHttpUrl(cacheResource.url))
+                                ) {
                                     fetch(cacheResource.url, DownloadManager.fileKey(targetSong.id), false, cacheResource.headers, cacheBudget)
                                         ?: throw IOException("Audio cache download failed")
                                 } else {

@@ -52,6 +52,12 @@ object DirectPlaybackCache {
         }
     }
 
+    fun isLoopbackHttpUrl(url: String): Boolean {
+        if (!url.startsWith("http://", ignoreCase = true)) return false
+        val host = url.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore(':')
+        return host == "127.0.0.1" || host.equals("localhost", ignoreCase = true) || host == "[::1]"
+    }
+
     @Synchronized
     fun begin(
         resource: PlaybackResource,
@@ -60,7 +66,8 @@ object DirectPlaybackCache {
         prefetch: Boolean = false,
     ): Capture? {
         val size = resource.contentLengthBytes ?: return null
-        if (!resource.isDirectFile || !resource.url.startsWith("https://") ||
+        if (!resource.isDirectFile ||
+            (!resource.url.startsWith("https://", ignoreCase = true) && !isLoopbackHttpUrl(resource.url)) ||
             budgetBytes < 1024L || size !in 1024L..minOf(budgetBytes, MAX_CAPTURE_BYTES)
         ) {
             return null
