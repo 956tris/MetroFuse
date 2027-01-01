@@ -1821,19 +1821,21 @@ class MusicService :
         val fastResource =
             if (fastPlan != null) {
                 withQueuePlaybackResolveDeadline(resolveBudget.deadlineAtMs, SystemClock::elapsedRealtime) {
-                    try {
-                        PluginServicesStore.current?.resolveProviders(
-                            playbackSong.id,
-                            playbackSong,
-                            quality,
-                            setOf(fastPlan.fastProviderId),
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
+                    val resource =
+                        try {
+                            PluginServicesStore.current?.resolveProviders(
+                                playbackSong.id,
+                                playbackSong,
+                                quality,
+                                setOf(fastPlan.fastProviderId),
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    PlaybackFetchResult(resource = resource)
+                }?.resource
             } else {
                 null
             }
