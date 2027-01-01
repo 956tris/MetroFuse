@@ -126,7 +126,7 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows nightly ZIP
+    name: Windows nightly packages
     needs: prepare
     runs-on: windows-2025
     timeout-minutes: 90
@@ -166,21 +166,33 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path 'dist/Metrofuse-Alpha-Desktop-Windows.zip'))
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path 'dist/MetroFuse-Desktop-Windows.zip'))
           try {
             $entries = $archive.Entries.FullName
-            if ('Metrofuse Alpha.exe' -notin $entries) { throw 'The Windows launcher is missing' }
+            if ('MetroFuse.exe' -notin $entries) { throw 'The Windows launcher is missing' }
             if ($entries | Where-Object { $_ -match '\.(mfp|apk)$|(^|/)plugins/' }) { throw 'The ZIP contains a provider package' }
             $reader = [System.IO.StreamReader]::new($archive.GetEntry('install-manifest.json').Open())
             try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
             if ($manifest.version -ne $env:RELEASE_VERSION -or $manifest.architecture -ne 'x86_64') { throw 'Windows nightly metadata does not match' }
           } finally { $archive.Dispose() }
-          python scripts/verify_native_plugin_abi.py dist/Metrofuse-Alpha-Desktop-Windows.zip --classpath-file desktopApp/build/plugin-abi/classpath.txt
+          python scripts/verify_native_plugin_abi.py dist/MetroFuse-Desktop-Windows.zip --classpath-file desktopApp/build/plugin-abi/classpath.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows nightly installer
+        shell: pwsh
+        env:
+          DOTNET_ROLL_FORWARD: LatestMajor
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'metrofuse-wix'
+          dotnet tool install wix --version 5.0.2 --tool-path $tools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/build_windows_installer.py dist/MetroFuse-Desktop-Windows.zip --wix (Join-Path $tools 'wix.exe') --output-dir dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: metrofuse-windows-nightly
-          path: dist/Metrofuse-Alpha-Desktop-Windows.zip
+          path: |
+            dist/MetroFuse-Desktop-Windows.zip
+            dist/MetroFuse-Setup-v${{ env.RELEASE_VERSION }}-Windows-x64.msi
           if-no-files-found: error
           retention-days: 14
 
@@ -212,8 +224,10 @@ jobs:
         run: |
           set -euo pipefail
           test -s release-assets/Metrolist.apk
-          test -s release-assets/Metrofuse-Alpha-Desktop-Windows.zip
-          (cd release-assets && sha256sum Metrolist.apk Metrofuse-Alpha-Desktop-Windows.zip > SHA256SUMS.txt)
+          test -s release-assets/MetroFuse-Desktop-Windows.zip
+          setup_name="MetroFuse-Setup-v${RELEASE_VERSION}-Windows-x64.msi"
+          test -s "release-assets/$setup_name"
+          (cd release-assets && sha256sum Metrolist.apk MetroFuse-Desktop-Windows.zip "$setup_name" > SHA256SUMS.txt)
           commit_subject="$(git log -1 --pretty=%s "$RELEASE_COMMIT")"
           cat > "$RUNNER_TEMP/nightly-notes.md" <<EOF
           Automated KMP nightly build from \`main\` commit \`${RELEASE_COMMIT}\`.
@@ -233,7 +247,8 @@ jobs:
           fi
           gh release upload "$RELEASE_TAG" \
             release-assets/Metrolist.apk \
-            release-assets/Metrofuse-Alpha-Desktop-Windows.zip \
+            release-assets/MetroFuse-Desktop-Windows.zip \
+            "release-assets/$setup_name" \
             release-assets/SHA256SUMS.txt \
             --clobber
           gh release view "$RELEASE_TAG" --json url,isDraft,isPrerelease,assets
