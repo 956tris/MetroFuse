@@ -68,7 +68,7 @@ internal class AndroidSecureSettings(
     }
 
     override val keys: Set<String>
-        get() = delegate.keys + preferences.all.keys
+        get() = delegate.keys + (preferences.all.keys - MIGRATION_FLAG_KEY)
 
     override val size: Int
         get() = keys.size
@@ -110,6 +110,8 @@ internal class AndroidSecureSettings(
         }
 
     private fun migratePlaintextSecrets() {
+        if (preferences.getBoolean(MIGRATION_FLAG_KEY, false)) return
+        var allMigrated = true
         for (secretKey in secureSettingsKeys) {
             if (preferences.contains(secretKey)) {
                 if (delegate.hasKey(secretKey)) delegate.remove(secretKey)
@@ -118,6 +120,10 @@ internal class AndroidSecureSettings(
             val plaintext = delegate.getStringOrNull(secretKey) ?: continue
             runCatching { putSecret(secretKey, plaintext) }
                 .onSuccess { delegate.remove(secretKey) }
+                .onFailure { allMigrated = false }
+        }
+        if (allMigrated) {
+            preferences.edit().putBoolean(MIGRATION_FLAG_KEY, true).apply()
         }
     }
 
@@ -207,6 +213,7 @@ internal class AndroidSecureSettings(
             }
 
         const val PREFERENCES_NAME = "secure_settings"
+        const val MIGRATION_FLAG_KEY = "__secrets_migrated_v1"
         const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         const val KEY_ALIAS = "metrolist.settings.secrets.v1"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

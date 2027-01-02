@@ -18,7 +18,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -27,9 +26,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import com.metrolist.shared.ui.components.LocalVisualWorkActive
+import com.metrolist.shared.ui.components.withPlaybackAnimationFrame
 import com.metrolist.shared.ui.theme.rememberReducedMotion
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 
 private const val StarPoolSize = 260
 private const val ShootingStarCount = 2
@@ -107,11 +108,11 @@ internal fun GalaxyStarOverlay(
 
     LaunchedEffect(animateStars) {
         if (!animateStars) return@LaunchedEffect
-        var lastFrame = withFrameMillis { it }
+        var lastFrame = 0L
+        withPlaybackAnimationFrame(0.milliseconds) { lastFrame = it }
         while (true) {
-            val now = withFrameMillis { it }
-            val delta = now - lastFrame
-            if (delta >= FrameIntervalMs || delta < 0L) {
+            withPlaybackAnimationFrame(FrameIntervalMs.milliseconds) { now ->
+                val delta = now - lastFrame
                 frameMillis += delta.coerceIn(0L, 100L)
                 lastFrame = now
             }

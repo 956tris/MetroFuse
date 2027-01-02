@@ -22,14 +22,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.downloaded
 import com.metrolist.shared.generated.resources.explicit
@@ -46,6 +53,7 @@ import com.metrolist.shared.model.isLive
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.icons.SongStatusIcons
+import com.metrolist.shared.ui.navigation.LocalContentObscured
 import org.jetbrains.compose.resources.stringResource
 
 val LocalDownloadedSongIds = compositionLocalOf<Set<String>> { emptySet() }
@@ -96,17 +104,26 @@ fun LiveBadge(
     compact: Boolean = false,
     color: Color = MaterialTheme.colorScheme.error,
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "LiveBadgePulse")
-    val dotAlpha by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.35f,
-        animationSpec =
-            infiniteRepeatable(
-                animation = tween(durationMillis = 800, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-        label = "LiveDotAlpha",
-    )
+    val visualWorkActive by LocalVisualWorkActive.current.collectAsState()
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val contentObscured = LocalContentObscured.current
+    val animate = visualWorkActive && lifecycleState == Lifecycle.State.RESUMED && !contentObscured
+    val dotAlphaState =
+        if (animate) {
+            val infiniteTransition = rememberInfiniteTransition(label = "LiveBadgePulse")
+            infiniteTransition.animateFloat(
+                initialValue = 1f,
+                targetValue = 0.35f,
+                animationSpec =
+                    infiniteRepeatable(
+                        animation = tween(durationMillis = 800, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                label = "LiveDotAlpha",
+            )
+        } else {
+            remember { mutableFloatStateOf(1f) }
+        }
 
     val dotSize = if (compact) 4.5.dp else 6.dp
     val spacing = if (compact) 3.dp else 4.dp
@@ -121,7 +138,8 @@ fun LiveBadge(
             modifier =
                 Modifier
                     .size(dotSize)
-                    .background(color.copy(alpha = dotAlpha), CircleShape),
+                    .graphicsLayer { alpha = dotAlphaState.value }
+                    .background(color, CircleShape),
         )
         Text(
             text = stringResource(Res.string.live),

@@ -14,6 +14,9 @@ import coil3.memory.MemoryCache
 import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
+import coil3.request.allowRgb565
+import coil3.request.crossfade
+import coil3.size.Precision
 import com.metrolist.android.local.LocalAudioArtworkFetcher
 import com.metrolist.shared.network.PublicArtworkDns
 import com.metrolist.shared.network.sharedOkHttpClient
@@ -80,6 +83,9 @@ fun createAppImageLoader(context: Context): ImageLoader {
                 )
             }.diskCachePolicy(CachePolicy.ENABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
+            .allowRgb565(true)
+            .precision(Precision.INEXACT)
+            .crossfade(false)
             .build()
     return imageLoader
 }

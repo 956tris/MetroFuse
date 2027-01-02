@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.database.ContentObserver
 import android.media.AudioManager
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Binder
 import android.os.Build
@@ -1661,18 +1662,24 @@ class MusicService :
                             )
                     )
             }
-        podcastProgress.flush()?.join()
+        if (request.song.isPodcast) podcastProgress.flush()?.join()
         val requestedPosition =
             if (stagedShouldCommit == null) queueCoordinator.takeRestorePosition(request.song, request.positionMs) else request.positionMs
         val targetPosition =
-            withContext(Dispatchers.IO) {
-                PodcastLibrary.resumePosition(
-                    database,
-                    request.song,
-                    requestedPosition.takeIf {
-                        it > 0L || AndroidListenTogetherManager.isGuestPlaybackLocked || AndroidDeviceConnect.manager.remote.isActive
-                    },
-                )
+            if (request.song.isPodcast) {
+                withContext(Dispatchers.IO) {
+                    PodcastLibrary.resumePosition(
+                        database,
+                        request.song,
+                        requestedPosition.takeIf {
+                            it > 0L || AndroidListenTogetherManager.isGuestPlaybackLocked || AndroidDeviceConnect.manager.remote.isActive
+                        },
+                    )
+                }
+            } else {
+                requestedPosition.takeIf {
+                    it > 0L || AndroidListenTogetherManager.isGuestPlaybackLocked || AndroidDeviceConnect.manager.remote.isActive
+                } ?: 0L
             }
         if (!isCurrentRequest()) return false
         if (remoteState != null) {
@@ -1985,7 +1992,11 @@ class MusicService :
                                     urlRefreshesRemaining = budget.urlRefreshesRemaining,
                                 )
                         }
-                        if (fastPlan != null && fastResource != null && resource === fastResource && !resource.hasVideo && !resource.isLive) {
+                        if (
+                            fastPlan != null && fastResource != null && resource === fastResource &&
+                            !resource.hasVideo && !resource.isLive &&
+                            !(playbackAudioQuality() == AudioQuality.AUTO && isMeteredOrSlowNetwork())
+                        ) {
                             scheduleFastStartUpgrade(
                                 playbackSong,
                                 quality,
@@ -3070,6 +3081,14 @@ class MusicService :
         taskRemoved.value = true
     }
 
+    private fun isMeteredOrSlowNetwork(): Boolean {
+        val connectivityManager = getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = connectivityManager.activeNetwork ?: return false
+        val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+            caps.linkDownstreamBandwidthKbps in 1..2500
+    }
+
     private fun scheduleFastStartUpgrade(
         song: SongItem,
         quality: AudioQuality,
@@ -3079,6 +3098,7 @@ class MusicService :
     ) {
         fastStartUpgradeJob?.cancel()
         if (upgradeProviderIds.isEmpty()) return
+        if (quality == AudioQuality.AUTO && isMeteredOrSlowNetwork()) return
         fastStartUpgradeJob =
             serviceScope.launch(Dispatchers.IO) {
                 val upgraded =

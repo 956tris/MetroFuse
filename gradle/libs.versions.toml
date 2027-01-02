@@ -2,6 +2,7 @@
 androidGradlePlugin = "9.5.1"
 androidNdk = "30.0.16248370"
 androidxCore = "1.19.1"
+profileinstaller = "1.4.1"
 androidxTest = "1.8.0-alpha03"
 componentsResources = "1.13.0-beta02"
 composenativetray = "2.1.7"
@@ -60,6 +61,7 @@ robolectric = { module = "org.robolectric:robolectric", version = "4.17" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinxCoroutines" }
 swipe = { module = "me.saket.swipe:swipe", version.ref = "swipe" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
+androidx-profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileinstaller" }
 androidx-navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "nav3Core" }
 androidx-navigationevent-compose = { module = "androidx.navigationevent:navigationevent-compose", version.ref = "navigationEvent" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTest" }

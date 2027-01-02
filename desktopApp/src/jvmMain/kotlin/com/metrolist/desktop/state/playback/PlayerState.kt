@@ -2992,6 +2992,8 @@ object PlayerState {
     ) {
         fastStartUpgradeJob?.cancel()
         if (upgradeProviderIds.isEmpty()) return
+        val network = PlaybackNetworkStateStore.current
+        if (!network.connected || network.isMetered || network.lowBandwidth || network.isCellular) return
         fastStartUpgradeJob =
             scope.launch(Dispatchers.IO) {
                 val upgraded =

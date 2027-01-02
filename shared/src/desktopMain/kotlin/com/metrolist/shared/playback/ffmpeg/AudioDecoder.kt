@@ -33,6 +33,8 @@ class AudioDecoder private constructor(
                 options["reconnect_delay_max"] = "5"
                 options["timeout"] = "15000000"
                 options["rw_timeout"] = "15000000"
+                options["probesize"] = "500000"
+                options["analyzeduration"] = "500000"
                 val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
                 if (!ua.isNullOrBlank()) {
                     options["user_agent"] = ua
@@ -80,8 +82,6 @@ class AudioDecoder private constructor(
     var lastDecodedPtsMs: Long? = null
         private set
 
-    private var videoFrameCount = 0
-
     fun readFrame(videoEnabled: Boolean): Frame? = frameGrabber.grabFrame(true, videoEnabled, true, false, false)
 
     fun readPCMFrame(videoListener: ((Frame) -> Unit)? = null): ByteArray? =
@@ -90,7 +90,6 @@ class AudioDecoder private constructor(
             while (true) {
                 val frame = readFrame(videoListener != null) ?: return null
                 if (frame.image != null) {
-                    videoFrameCount++
                     videoListener?.invoke(frame)
                 }
 

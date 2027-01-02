@@ -9,8 +9,6 @@ import com.metrolist.shared.deviceconnect.DeviceConnectControllerClock
 import com.metrolist.shared.model.MUSIC_VIDEO_TYPE_LIVE
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isLive
-import com.metrolist.shared.playback.PlaybackFailureCategory
-import com.metrolist.shared.playback.PlaybackFailureClassifier
 import com.metrolist.shared.playback.automix.AUTOMIX_ARM_LEAD_MS
 import com.metrolist.shared.playback.automix.AutomixTransition
 import com.metrolist.shared.playback.ffmpeg.AudioPlayer
@@ -22,7 +20,6 @@ import com.metrolist.shared.playback.ffmpeg.HttpRangeInputStream
 import com.metrolist.shared.playback.ffmpeg.SabrInputStream
 import com.metrolist.shared.playback.ffmpeg.directMediaHttpClient
 import com.metrolist.shared.playback.ffmpeg.isAudioOutputUnavailable
-import com.metrolist.shared.playback.playbackFailureCategoryFromSabr
 import com.metrolist.shared.playback.sponsorblock.SponsorBlockClient
 import com.metrolist.shared.playback.sponsorblock.SponsorBlockSegment
 import com.metrolist.shared.playback.sponsorblock.canSkipPodcastSegments
@@ -61,8 +58,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
-import java.io.File
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -2051,10 +2046,6 @@ class MusicPlayer(
         private const val RELEASE_STATS_TIMEOUT_MS = 1_000L
         private const val RECOVERY_SEEK_TIMEOUT_MS = 15_000L
         private const val PRELOAD_SEEK_TIMEOUT_MS = 15_000L
-        private const val PAUSED_HANDOFF_TIMEOUT_MS = 3_000L
-        private const val WARM_REPLACEMENT_INITIAL_LEAD_MS = 1_000L
-        private const val WARM_REPLACEMENT_MAX_LEAD_MS = 4_000L
-        private const val MAX_WARM_ALIGNMENT_ATTEMPTS = 3
     }
 }
 

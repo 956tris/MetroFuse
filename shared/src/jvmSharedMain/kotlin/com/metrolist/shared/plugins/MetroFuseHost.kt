@@ -565,7 +565,6 @@ object MetroFuseHost : PluginServices {
                 it.setForeground(appForeground)
             }
         PluginServicesStore.current = this
-        SongLikeState.initialize()
         scope.launch {
             runtime.libraryAccounts.collect { accounts ->
                 PluginServicesStore.libraryAccounts.value =
@@ -804,7 +803,20 @@ object MetroFuseHost : PluginServices {
                 }
             } == true
 
-    override fun audioMatch(id: String): AudioMatchCandidate? = AudioMatchOverrides.decode(Settings.shared.audioMatchOverridesJson)[id]
+    @Volatile
+    private var cachedAudioMatchOverrides: Pair<String, Map<String, AudioMatchCandidate>>? = null
+
+    override fun audioMatch(id: String): AudioMatchCandidate? {
+        val raw = Settings.shared.audioMatchOverridesJson
+        val cached = cachedAudioMatchOverrides
+        val map =
+            if (cached != null && cached.first == raw) {
+                cached.second
+            } else {
+                AudioMatchOverrides.decode(raw).also { cachedAudioMatchOverrides = raw to it }
+            }
+        return map[id]
+    }
 
     override suspend fun audioMatches(
         song: SongItem,

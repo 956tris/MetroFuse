@@ -1065,7 +1065,7 @@ internal fun InlineLyricsLine(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .blur(focusBlur, BlurredEdgeTreatment.Unbounded)
+                    .then(if (focusBlur > 0.dp) Modifier.blur(focusBlur, BlurredEdgeTreatment.Unbounded) else Modifier)
                     .graphicsLayer {
                         val s = lineLook.scale
                         scaleX = s

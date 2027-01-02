@@ -21,7 +21,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -38,6 +37,7 @@ import com.metrolist.shared.generated.resources.playback_position_time
 import com.metrolist.shared.playback.PendingSeekPosition
 import com.metrolist.shared.playback.interpolatePlaybackPosition
 import com.metrolist.shared.ui.components.LiveBadge
+import com.metrolist.shared.ui.components.withPlaybackAnimationFrame
 import com.metrolist.shared.ui.components.sliders.PlaybackProgressSlider
 import com.metrolist.shared.ui.components.sliders.collectPlaybackDisplayState
 import com.metrolist.shared.ui.components.sliders.progressAtPixel
@@ -48,6 +48,7 @@ import com.metrolist.shared.utils.Logger
 import com.metrolist.shared.utils.formatDuration
 import com.metrolist.shared.viewmodels.PlayerViewModel
 import org.jetbrains.compose.resources.stringResource
+import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
 internal fun PlayerProgressSlider(
@@ -80,19 +81,25 @@ internal fun PlayerProgressSlider(
                 positionFlow.collect { value = it }
                 return@produceState
             }
+            val stepMs =
+                if (progressWidthPx > 0 && duration > 0L) {
+                    (duration / progressWidthPx).coerceIn(50L, 250L)
+                } else {
+                    50L
+                }
             var sampledPosition = positionFlow.value
-            var sampleFrameNanos = 0L
+            var sampleFrameMillis = 0L
             while (true) {
-                withFrameNanos { frameNanos ->
+                withPlaybackAnimationFrame(stepMs.milliseconds) { frameMillis ->
                     val newSample = positionFlow.value
-                    if (newSample != sampledPosition || sampleFrameNanos == 0L) {
+                    if (newSample != sampledPosition || sampleFrameMillis == 0L) {
                         sampledPosition = newSample
-                        sampleFrameNanos = frameNanos
+                        sampleFrameMillis = frameMillis
                     }
                     value =
                         interpolatePlaybackPosition(
                             sampledPositionMs = sampledPosition,
-                            elapsedRealtimeMs = (frameNanos - sampleFrameNanos) / 1_000_000L,
+                            elapsedRealtimeMs = frameMillis - sampleFrameMillis,
                             playbackSpeed = interpolationSpeed,
                             durationMs = duration,
                         )

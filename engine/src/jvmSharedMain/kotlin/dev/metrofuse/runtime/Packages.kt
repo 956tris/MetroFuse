@@ -139,28 +139,45 @@ class PackageStore(private val root: File, private val platform: String) {
 
     fun verify(directory: File): Manifest {
         val manifestFile = File(directory, "manifest.json")
+        val stampFile = File(directory, ".verify-stamp")
         val manifest = readManifest(manifestFile)
         validateManifest(manifest, platform)
-        val files = directory.walkTopDown().filter { it.isFile && it != manifestFile }.toList()
+        val files = directory.walkTopDown().filter { it.isFile && it != manifestFile && it != stampFile }.toList()
         require(files.size <= 8192)
         val paths = files.map { it.relativeTo(directory).invariantSeparatorsPath }.toSet()
         require(manifest.integrity.keys == paths) { "Integrity index must cover every payload file exactly" }
-        var total = 0L
-        files.forEach { file ->
-            val path = file.relativeTo(directory).invariantSeparatorsPath
-            validatePath(path)
-            require(file.canonicalPath.startsWith(directory.canonicalPath + File.separator))
-            val limit = if (manifest.runtime == "kotlin" && path.startsWith("native/")) 256L * 1024 * 1024 else 16L * 1024 * 1024
-            require(file.length() <= limit)
-            total += file.length()
-            require(total <= 512L * 1024 * 1024)
-            require(sha256(file) == manifest.integrity[path]) { "SHA-256 mismatch: $path" }
+        val stamp =
+            buildString {
+                append(manifestFile.length()).append(':').append(manifestFile.lastModified()).append('\n')
+                files
+                    .map { it.relativeTo(directory).invariantSeparatorsPath to it }
+                    .sortedBy { it.first }
+                    .forEach { (path, file) ->
+                        append(path).append('\t').append(file.length()).append('\t').append(file.lastModified()).append('\n')
+                    }
+            }
+        val stampMatches = stampFile.isFile && runCatching { stampFile.readText() == stamp }.getOrDefault(false)
+        if (!stampMatches) {
+            var total = 0L
+            files.forEach { file ->
+                val path = file.relativeTo(directory).invariantSeparatorsPath
+                validatePath(path)
+                require(file.canonicalPath.startsWith(directory.canonicalPath + File.separator))
+                val limit = if (manifest.runtime == "kotlin" && path.startsWith("native/")) 256L * 1024 * 1024 else 16L * 1024 * 1024
+                require(file.length() <= limit)
+                total += file.length()
+                require(total <= 512L * 1024 * 1024)
+                require(sha256(file) == manifest.integrity[path]) { "SHA-256 mismatch: $path" }
+            }
         }
         if (manifest.runtime == "javascript") {
             require(manifest.script in paths) { "Script entry missing" }
             require(paths.none { it.endsWith(".jar", true) || it.endsWith(".apk", true) || it.endsWith(".dex", true) }) { "JavaScript packages cannot contain native executables" }
         } else {
             require((if (platform == "desktop") "native/plugin.jar" else "native/plugin.apk") in paths) { "Platform executable missing" }
+        }
+        if (!stampMatches) {
+            runCatching { stampFile.writeText(stamp) }
         }
         return manifest
     }

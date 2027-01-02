@@ -50,7 +50,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import coil3.ImageLoader
 import coil3.request.ImageRequest
@@ -225,9 +225,9 @@ fun PlaylistScreen(
     val downloadManager: SongDownloadManager = koinInject()
     val imageLoader: ImageLoader = koinInject()
     val requireDownloadNotifications = rememberDownloadPermissionGate()
-    val currentSong by playerConnection?.currentSong?.collectAsState(initial = null)
+    val currentSong by playerConnection?.currentSong?.collectAsStateWithLifecycle(initialValue = null)
         ?: remember { mutableStateOf(null) }
-    val isPlaying by playerConnection?.isPlaying?.collectAsState(initial = false)
+    val isPlaying by playerConnection?.isPlaying?.collectAsStateWithLifecycle(initialValue = false)
         ?: remember { mutableStateOf(false) }
 
     var showMenu by remember { mutableStateOf(false) }

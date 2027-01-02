@@ -327,7 +327,7 @@ android {
     }
 
     packaging {
-        dex.useLegacyPackaging = true
+        dex.useLegacyPackaging = false
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "META-INF/INDEX.LIST"
@@ -340,7 +340,7 @@ android {
         }
 
         jniLibs {
-            useLegacyPackaging = true
+            useLegacyPackaging = false
             keepDebugSymbols +=
                 setOf(
                     "**/libandroidx.graphics.path.so",
@@ -428,6 +428,7 @@ dependencies {
     implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.session)
     implementation(libs.media3.datasource)
+    implementation(libs.media3.okhttp)
     implementation(libs.media3.ui)
 
     implementation(libs.coil)
@@ -450,6 +451,7 @@ dependencies {
     implementation(libs.ktor.client.websockets)
     implementation(libs.okhttp)
     implementation(libs.splashscreen)
+    implementation(libs.androidx.profileinstaller)
 
     releaseImplementation(libs.sentry.android.ndk)
     debugImplementation(libs.ui.tooling)

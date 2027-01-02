@@ -317,6 +317,7 @@ import com.metrolist.shared.ui.components.BottomSheet
 import com.metrolist.shared.ui.components.DISMISSED_ANCHOR
 import com.metrolist.shared.ui.components.EXPANDED_ANCHOR
 import com.metrolist.shared.ui.components.LocalDownloadedSongIds
+import com.metrolist.shared.ui.components.LocalVisualWorkActive
 import com.metrolist.shared.ui.components.PopupContent
 import com.metrolist.shared.ui.components.PopupVisibility
 import com.metrolist.shared.ui.components.images.AsyncImage
@@ -377,6 +378,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -443,6 +445,15 @@ fun MetrolistApp(
         libraryViewModel.refresh(force = false)
     }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val visualWorkActive =
+        remember(lifecycleOwner) {
+            MutableStateFlow(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        }
+    LaunchedEffect(lifecycleOwner, visualWorkActive) {
+        lifecycleOwner.lifecycle.currentStateFlow.collect { state ->
+            visualWorkActive.value = state.isAtLeast(Lifecycle.State.STARTED)
+        }
+    }
     if (Settings.shared.blockScreenshots) {
         BlockScreenshots()
     }
@@ -452,7 +463,8 @@ fun MetrolistApp(
             .collectAsState()
             .value
             .takeIf { songArtworkColorsEnabled }
-    MetrolistTheme(
+    CompositionLocalProvider(LocalVisualWorkActive provides visualWorkActive) {
+        MetrolistTheme(
         darkTheme = darkTheme,
         dynamicColor = materialYouEnabled && hasDynamicColorSdk && artworkSeedColor == null,
         themeColor =
@@ -564,6 +576,7 @@ fun MetrolistApp(
 
         LaunchedEffect(Unit) {
             if (!App.claimStartupUpdateCheck()) return@LaunchedEffect
+            delay(3_000L)
             val previousVersion = Settings.shared.lastRunAppVersion
             val wasUpdated = previousVersion.isNotBlank() && previousVersion != BuildConfig.VERSION_NAME
             val available =
@@ -1941,6 +1954,7 @@ fun MetrolistApp(
             PluginAppShell(originalUi, onCustomUiLaidOut = { startupPresentation?.customInterfaceLaidOut = true })
         }
     }
+}
 }
 
 @Composable

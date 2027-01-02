@@ -19,7 +19,6 @@ import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
 import coil3.compose.rememberConstraintsSizeResolver
 import coil3.request.ImageRequest
-import coil3.request.crossfade
 import coil3.size.Scale
 import com.metrolist.shared.api.artwork.AppleMusicAlbumArtworkStore
 import com.metrolist.shared.ui.player.ShareMiniPlayerArtwork
@@ -53,7 +52,6 @@ actual fun AsyncImage(
                 .error(preview?.second?.image)
                 .size(sizeResolver)
                 .scale(decodeScale)
-                .crossfade(150)
                 .build()
         }
     val painter = rememberAsyncImagePainter(model = request, contentScale = contentScale)

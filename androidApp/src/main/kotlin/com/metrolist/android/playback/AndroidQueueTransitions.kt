@@ -92,6 +92,7 @@ internal class AndroidQueueTransitions(
     }
 
     private var nextTrackPreloadJob: Job? = null
+    private var headPrefetchJob: Job? = null
     private var nextTrackPreloadToken: AndroidPlaybackPlayer.PlaybackPreloadToken? = null
     private val nextTrackPreloadResourceState = MutableStateFlow<PlaybackResource?>(null)
     private var nextTrackPreloadResource: PlaybackResource?
@@ -338,6 +339,45 @@ internal class AndroidQueueTransitions(
                                 }
                         }
                     }
+                }
+        }
+
+        // Predictive head-chunk prefetch: warm the next 2 queued tracks to disk 2.5s after a track starts
+        // so tapping Next/Skip starts from local storage in <50 ms without competing with initial startup.
+        scope.launch {
+            player.currentSong
+                .map { it?.id }
+                .distinctUntilChanged()
+                .collect { activeSongId ->
+                    headPrefetchJob?.cancel()
+                    headPrefetchJob = null
+                    if (activeSongId == null) return@collect
+                    headPrefetchJob =
+                        scope.launch(Dispatchers.IO) {
+                            delay(2_500L)
+                            if (isCasting() || Settings.shared.maxSongCacheSize == 0 || Settings.shared.offlineMode) return@launch
+                            if (playbackAudioQuality() == com.metrolist.innertubex.extraction.AudioQuality.LOW) return@launch
+                            if (!PlaybackNetworkStateStore.current.connected) return@launch
+                            val idx = player.currentMediaItemIndex.value
+                            val upcoming =
+                                player.songQueue.value
+                                    .drop((idx + 1).coerceAtLeast(0))
+                                    .take(2)
+                                    .filter { !it.isLocal && !it.id.startsWith("local_") }
+                            for (song in upcoming) {
+                                if (!isActive) return@launch
+                                if (audioCacheManager.isCached(song.id)) continue
+                                val res =
+                                    try {
+                                        fetchPlaybackResource(song, false, false)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        null
+                                    } ?: continue
+                                audioCacheManager.prefetchPlayback(res)
+                            }
+                        }
                 }
         }
     }

@@ -90,7 +90,7 @@ internal class DesktopQueueTransitions(
     /** The next song is loaded and, when it has one, its transition armed. */
     val isPrepared: Boolean get() = preloadToken != null && mixJob?.isActive != true
 
-    init {
+    private val mixObserverJob =
         scope.launch {
             player.currentPosition.collect { position ->
                 val transition =
@@ -106,6 +106,10 @@ internal class DesktopQueueTransitions(
                 }
             }
         }
+
+    fun close() {
+        cancel()
+        mixObserverJob.cancel()
     }
 
     fun retireCurrentPlayback() {

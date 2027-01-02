@@ -78,10 +78,6 @@ class AudioPlayer(
 
     private var atEnd = false
 
-    // This player's stream ended and its output now belongs to the next song's player.
-    @Volatile
-    private var outputHandedOff = false
-
     /** Whether this player took over a previous player's running output instead of opening its own. */
     @Volatile
     internal var adoptedOutput = false
@@ -95,8 +91,6 @@ class AudioPlayer(
     // Set by the owner while the queue can promote this player; checked again when it adopts an output.
     private var outputAdoptionAllowed = false
 
-    private var startPending = false
-    private var startGeneration = 0L
     private var pendingRendererPositionMs: Long? = null
 
     @Volatile
@@ -483,7 +477,6 @@ class AudioPlayer(
                         if (!current() || isPaused) return@synchronized false
                         if (!successor.adoptOutput(r)) return false
                         renderer = null
-                        outputHandedOff = true
                         atEnd = true
                         isPaused = true
                         playbackWasRequested = false
@@ -510,7 +503,7 @@ class AudioPlayer(
 
     private fun canAdoptOutput(output: AudioRenderer): Boolean {
         val d = decoder ?: return false
-        return outputAdoptionAllowed && !closeStarted.get() && !hasFailed && !isRunning && !startPending && !isSeeking &&
+        return outputAdoptionAllowed && !closeStarted.get() && !hasFailed && !isRunning && !isSeeking &&
             decodeThread?.isAlive != true && renderThread?.isAlive != true && output.supportsFormat(d.sampleRate, d.audioChannels)
     }
 
@@ -973,7 +966,6 @@ class AudioPlayer(
 }
 
 private const val DEFAULT_PREBUFFER_FRAMES = 3
-private const val PCM_BYTES_PER_SAMPLE = 2
 
 internal fun awaitAudioDrain(
     shouldContinue: () -> Boolean,

@@ -167,6 +167,7 @@ import com.metrolist.shared.ui.utils.supportsNativeBlur
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
@@ -244,9 +245,11 @@ fun MiniPlayer(
             produceState(remember { positionProgress(playerConnection.currentPosition.value) }) {
                 if (!progressActive || duration <= 0L) return@produceState
                 if (isProgressAnimating) {
+                    val stepMs = (duration / progressLengthPx.coerceAtLeast(1)).coerceIn(50L, 500L)
                     var sampledPosition = playerConnection.currentPosition.value
                     var sampleFrameNanos = 0L
                     while (true) {
+                        delay(stepMs)
                         withFrameNanos { frameNanos ->
                             val newSample = playerConnection.currentPosition.value
                             if (newSample != sampledPosition || sampleFrameNanos == 0L) {

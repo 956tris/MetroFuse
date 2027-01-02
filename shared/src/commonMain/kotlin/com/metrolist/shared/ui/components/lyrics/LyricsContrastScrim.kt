@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -28,7 +29,9 @@ import coil3.compose.rememberAsyncImagePainter
 import com.metrolist.shared.ui.components.artworkBackdropRequest
 import com.metrolist.shared.ui.player.LocalPlayerTrackArtwork
 import com.metrolist.shared.ui.utils.toImageBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 internal fun lyricsContrastScrimAlpha(
     textColor: Color,
@@ -108,22 +111,31 @@ fun LyricsContrastScrim(
                 prepared
             }
         val underlay = backgroundColors.fold(Color.Black) { bound, color -> bound.upperBound(color) }
-        val (sourceUpperBound, hasTransparency) =
-            remember(bitmap, artworkSaturation, isLiquid) {
-                val matrix = ColorMatrix().apply { setToSaturation(if (isLiquid) 2.5f else artworkSaturation) }
-                bitmap?.toPixelMap()?.let { pixels ->
-                    var bound = Color.Black
-                    var transparent = false
-                    repeat(64) { y ->
-                        repeat(64) { x ->
-                            val pixel = pixels[x * pixels.width / 64, y * pixels.height / 64]
-                            bound = bound.upperBound(saturatedLyricsArtworkColor(pixel, matrix))
-                            if (pixel.alpha < 1f) transparent = true
-                        }
+        val contrastSample by
+            produceState(
+                initialValue = Color.White to true,
+                key1 = bitmap,
+                key2 = artworkSaturation,
+                key3 = isLiquid,
+            ) {
+                value =
+                    withContext(Dispatchers.Default) {
+                        val matrix = ColorMatrix().apply { setToSaturation(if (isLiquid) 2.5f else artworkSaturation) }
+                        bitmap?.toPixelMap()?.let { pixels ->
+                            var bound = Color.Black
+                            var transparent = false
+                            repeat(64) { y ->
+                                repeat(64) { x ->
+                                    val pixel = pixels[x * pixels.width / 64, y * pixels.height / 64]
+                                    bound = bound.upperBound(saturatedLyricsArtworkColor(pixel, matrix))
+                                    if (pixel.alpha < 1f) transparent = true
+                                }
+                            }
+                            bound to transparent
+                        } ?: (Color.White to true)
                     }
-                    bound to transparent
-                } ?: (Color.White to true)
             }
+        val (sourceUpperBound, hasTransparency) = contrastSample
         val artworkUpperBound = if (isLiquid || hasTransparency) sourceUpperBound.upperBound(underlay) else sourceUpperBound
         var previousUpperBound by remember { mutableStateOf(artworkUpperBound) }
         LaunchedEffect(artworkUpperBound) {

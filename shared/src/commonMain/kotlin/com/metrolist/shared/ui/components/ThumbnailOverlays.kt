@@ -53,12 +53,17 @@ import androidx.graphics.shapes.CornerRounding
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.rectangle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.play
 import com.metrolist.shared.generated.resources.queue_current_paused
 import com.metrolist.shared.generated.resources.queue_current_playing
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.navigation.LocalContentObscured
+import com.metrolist.shared.ui.navigation.LocalRootContentActive
 import com.metrolist.shared.ui.theme.rememberReducedMotion
 import com.metrolist.shared.ui.utils.toPolygonShape
 import kotlinx.coroutines.flow.collectLatest
@@ -169,9 +174,11 @@ fun rememberCurrentSongArtworkRotation(
     var hasBeenCurrent by remember { mutableStateOf(isCurrent) }
     if (isCurrent && !hasBeenCurrent) hasBeenCurrent = true
     if (!hasBeenCurrent) return ZeroRotationState
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val active = lifecycleState == Lifecycle.State.RESUMED && LocalRootContentActive.current && !LocalContentObscured.current
     val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
     return rememberArtworkShapeRotation(
-        spinning = isCurrent && isPlaying,
+        spinning = isCurrent && isPlaying && active,
         motionEnabled = isCurrent && motionScale > 0f && !rememberReducedMotion(),
     )
 }

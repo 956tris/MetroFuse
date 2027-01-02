@@ -82,9 +82,9 @@ class PlaybackLoadControlTest {
             control.onPrepared(PlayerId.UNSET)
             control.onTracksSelected(parameters(0, itemTimeline = itemTimeline), TrackGroupArray(audio, video), selections)
             assertTrue(control.shouldContinueLoading(parameters(0, itemTimeline = itemTimeline)))
-            assertFalse(control.shouldContinueLoading(parameters(20_000_000, itemTimeline = itemTimeline)))
-            assertFalse(control.shouldContinueLoading(parameters(10_000_000, itemTimeline = itemTimeline)))
-            assertTrue(control.shouldContinueLoading(parameters(9_000_000, itemTimeline = itemTimeline)))
+            assertFalse(control.shouldContinueLoading(parameters(30_000_000, itemTimeline = itemTimeline)))
+            assertFalse(control.shouldContinueLoading(parameters(15_000_000, itemTimeline = itemTimeline)))
+            assertTrue(control.shouldContinueLoading(parameters(14_000_000, itemTimeline = itemTimeline)))
             control.onReleased(PlayerId.UNSET)
         }
     }
@@ -183,11 +183,11 @@ class PlaybackLoadControlTest {
         val next = createPlaybackLoadControl(500)
         primary.onPrepared(PlayerId.UNSET)
         next.onPrepared(PlayerId.UNSET)
-        assertFalse(primary.shouldStartPlayback(parameters(500_000)))
+        assertFalse(primary.shouldStartPlayback(parameters(300_000)))
+        assertTrue(primary.shouldStartPlayback(parameters(400_000)))
         assertTrue(next.shouldStartPlayback(parameters(500_000)))
-        assertTrue(primary.shouldStartPlayback(parameters(2_000_000)))
-        assertFalse(next.shouldStartPlayback(parameters(2_000_000, rebuffering = true)))
-        assertTrue(next.shouldStartPlayback(parameters(5_000_000, rebuffering = true)))
+        assertFalse(next.shouldStartPlayback(parameters(1_000_000, rebuffering = true)))
+        assertTrue(next.shouldStartPlayback(parameters(1_200_000, rebuffering = true)))
         primary.onReleased(PlayerId.UNSET)
         next.onReleased(PlayerId.UNSET)
     }

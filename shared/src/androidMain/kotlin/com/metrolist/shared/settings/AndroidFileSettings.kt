@@ -7,7 +7,6 @@ import android.util.Log
 import com.metrolist.shared.constants.AiSlopBlocklistCacheKey
 import com.russhwolf.settings.Settings
 import java.io.File
-import java.io.FileNotFoundException
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -168,13 +167,7 @@ internal class AndroidFileSettings(
         }
     }
 
-    private fun AtomicFile.exists(): Boolean =
-        try {
-            openRead().use { }
-            true
-        } catch (_: FileNotFoundException) {
-            false
-        }
+    private fun AtomicFile.exists(): Boolean = baseFile.exists() || File("${baseFile.path}.bak").exists()
 
     private fun write(
         file: AtomicFile,

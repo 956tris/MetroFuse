@@ -480,7 +480,12 @@ class AudioCacheManager(
                 return@withContext null
             }
 
-            if (touch) database.dao().touchCachedAudio(songId, System.currentTimeMillis(), System.currentTimeMillis() - 60_000L)
+            if (touch) {
+                val touchedAt = System.currentTimeMillis()
+                artworkCleanup.launch {
+                    runCatching { database.dao().touchCachedAudio(songId, touchedAt, touchedAt - 60_000L) }
+                }
+            }
             PlaybackResource(
                 videoId = songId,
                 url = entry.filePath.takeIf(::isContentUri) ?: File(entry.filePath).toUri().toString(),
@@ -1498,7 +1503,10 @@ class AudioCacheManager(
                 }
             }.awaitAll()
         }
-        if (parts != null && !target.renameTo(tempFile)) target.copyTo(tempFile, overwrite = true)
+        if (parts != null) {
+            RandomAccessFile(target, "rw").use { it.fd.sync() }
+            if (!target.renameTo(tempFile)) target.copyTo(tempFile, overwrite = true)
+        }
         onProgress(totalBytes, totalBytes)
         return mimeType[0] ?: resource.mimeType?.substringBefore(';') ?: "application/octet-stream"
     }
@@ -1594,7 +1602,6 @@ class AudioCacheManager(
                             check(chunkBytes == expectedBytes) { "Incomplete range response" }
                         }
                         if (parts != null) {
-                            output.fd.sync()
                             parts.record(start, response.header("ETag"))
                         }
                     }

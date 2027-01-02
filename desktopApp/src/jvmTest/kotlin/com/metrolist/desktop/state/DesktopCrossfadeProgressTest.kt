@@ -101,7 +101,7 @@ class DesktopCrossfadeProgressTest {
                 assertFalse(transitions.onEof(player.currentPlaybackInstanceId))
                 assertEquals(2, fetched.size)
             } finally {
-                transitions.cancel()
+                transitions.close()
                 video.close()
                 player.release()
             }
@@ -173,7 +173,7 @@ class DesktopCrossfadeProgressTest {
                 withTimeout(5_000) { completedFetches.receive() }
                 assertEquals(2, fetches)
             } finally {
-                transitions.cancel()
+                transitions.close()
                 video.close()
                 player.release()
             }

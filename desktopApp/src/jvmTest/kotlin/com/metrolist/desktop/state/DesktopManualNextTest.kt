@@ -95,7 +95,7 @@ class DesktopManualNextTest {
                             assertEquals(2, preparations.get())
                             assertFalse(transitions.promoteNext(startPlaying) {})
                         } finally {
-                            transitions.cancel()
+                            transitions.close()
                             video.close()
                             player.release()
                         }

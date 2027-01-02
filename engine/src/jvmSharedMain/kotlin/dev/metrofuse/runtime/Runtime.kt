@@ -37,6 +37,7 @@ internal val bridgeCodec =
     Json(codec) {
         ignoreUnknownKeys = true
         coerceInputValues = true
+        prettyPrint = false
     }
 
 data class ExternalNativePlugin(
@@ -1413,7 +1414,7 @@ class Runtime(
                         var activeNanos = 0L
                         var previous = System.nanoTime()
                         while (isActive) {
-                            delay(5)
+                            delay(50)
                             val now = System.nanoTime()
                             val delta = (now - previous).coerceIn(0L, 100_000_000L)
                             if (bridgeWaiters.get() == 0) activeNanos += delta
@@ -1936,11 +1937,11 @@ class Runtime(
                     requireActive()
                     val offset = (args[0] as Number).toInt().coerceAtLeast(0)
                     val limit = (args[1] as Number).toInt().coerceIn(1, 200)
-                    codec.encodeToString((host as? UiLibraryHost)?.library(offset, limit)?.first() ?: emptyList())
+                    bridgeCodec.encodeToString((host as? UiLibraryHost)?.library(offset, limit)?.first() ?: emptyList())
                 }
             }
             q.function("__destination") { _ -> host.navigation.destination.value }
-            q.function("__pluginStates") { _ -> codec.encodeToString(pluginUiStates()) }
+            q.function("__pluginStates") { _ -> bridgeCodec.encodeToString(pluginUiStates()) }
             q.function("__patch") { args ->
                 requireActive()
                 registrations.patch(id, args[0] as String, codec.decodeFromString<Map<String, String>>(args[1] as String))
@@ -2051,13 +2052,13 @@ class Runtime(
                     put("timeZone", TimeZone.getDefault().id)
                 }.toString()
             }
-            q.function("__playerState") { codec.encodeToString(player.state.value) }
-            q.function("__playerCapabilities") { codec.encodeToString(player.capabilities) }
+            q.function("__playerState") { bridgeCodec.encodeToString(player.state.value) }
+            q.function("__playerCapabilities") { bridgeCodec.encodeToString(player.capabilities) }
             q.asyncFunction("__settings") { args ->
                 bridgeWaiters.incrementAndGet()
                 try {
                     if (args[0] == "set") context.settings.set(args[1] as String, codec.parseToJsonElement(args[2] as String))
-                    codec.encodeToString(context.settings.values.value)
+                    bridgeCodec.encodeToString(context.settings.values.value)
                 } finally {
                     bridgeWaiters.decrementAndGet()
                 }
@@ -2079,7 +2080,7 @@ class Runtime(
             q.asyncFunction("__http") { args ->
                 bridgeWaiters.incrementAndGet()
                 try {
-                    codec.encodeToString(context.network.request(codec.decodeFromString<HttpRequest>(args[0] as String)))
+                    bridgeCodec.encodeToString(context.network.request(codec.decodeFromString<HttpRequest>(args[0] as String)))
                 } finally {
                     bridgeWaiters.decrementAndGet()
                 }
@@ -2103,7 +2104,7 @@ class Runtime(
                             }
 
                             "receive" -> {
-                                codec.encodeToString(sockets.receive(args[1] as String, (args[2] as Number).toLong()))
+                                bridgeCodec.encodeToString(sockets.receive(args[1] as String, (args[2] as Number).toLong()))
                             }
 
                             "send" -> {
@@ -2129,7 +2130,7 @@ class Runtime(
             q.asyncFunction("__catalog") { args ->
                 bridgeWaiters.incrementAndGet()
                 try {
-                    codec.encodeToString(host.catalog.identify(codec.decodeFromString<TrackIdentity>(args[0] as String)))
+                    bridgeCodec.encodeToString(host.catalog.identify(codec.decodeFromString<TrackIdentity>(args[0] as String)))
                 } finally {
                     bridgeWaiters.decrementAndGet()
                 }
@@ -2140,7 +2141,7 @@ class Runtime(
                 require(target?.owner != id || target.value !is JavaScriptBoundService) { "Recursive JavaScript service call" }
                 bridgeWaiters.incrementAndGet()
                 try {
-                    codec.encodeToString(context.callService(name, codec.parseToJsonElement(args[1] as String).jsonObject))
+                    bridgeCodec.encodeToString(context.callService(name, codec.parseToJsonElement(args[1] as String).jsonObject))
                 } finally {
                     bridgeWaiters.decrementAndGet()
                 }
@@ -2179,7 +2180,7 @@ class Runtime(
 
                         override suspend fun resolve(request: MetadataRequest): MetadataContribution? =
                             bridgeCodec.decodeFromString(
-                                evaluate("JSON.stringify(await __metadataSources[${quote(sourceId)}](${codec.encodeToString(request)}))"),
+                                evaluate("JSON.stringify(await __metadataSources[${quote(sourceId)}](${bridgeCodec.encodeToString(request)}))"),
                             )
                     },
                 )
@@ -2195,7 +2196,7 @@ class Runtime(
 
                         override suspend fun resolve(request: AudioQuery): AudioResult =
                             bridgeCodec.decodeFromString(
-                                evaluate("JSON.stringify(await __audioSources[${quote(sourceId)}](${codec.encodeToString(request)}))"),
+                                evaluate("JSON.stringify(await __audioSources[${quote(sourceId)}](${bridgeCodec.encodeToString(request)}))"),
                             )
                     },
                 )
@@ -2209,7 +2210,7 @@ class Runtime(
 
                         override suspend fun lyrics(request: LyricsRequest): LyricsResult? =
                             bridgeCodec.decodeFromString(
-                                evaluate("JSON.stringify(await __lyricsProviders[${quote(providerId)}](${codec.encodeToString(request)}))"),
+                                evaluate("JSON.stringify(await __lyricsProviders[${quote(providerId)}](${bridgeCodec.encodeToString(request)}))"),
                             )
                     },
                 )
@@ -2223,7 +2224,7 @@ class Runtime(
 
                         override suspend fun search(request: SearchRequest): SearchResult =
                             bridgeCodec.decodeFromString(
-                                evaluate("JSON.stringify(await __searchProviders[${quote(providerId)}](${codec.encodeToString(request)}))"),
+                                evaluate("JSON.stringify(await __searchProviders[${quote(providerId)}](${bridgeCodec.encodeToString(request)}))"),
                             )
                     },
                 )
@@ -2260,7 +2261,7 @@ class Runtime(
                                     evaluate(
                                         "JSON.stringify(await __catalogProviders[${quote(
                                             providerId,
-                                        )}].recommendations(${codec.encodeToString(request)}))",
+                                        )}].recommendations(${bridgeCodec.encodeToString(request)}))",
                                     ),
                                 )
                         }
@@ -2279,7 +2280,7 @@ class Runtime(
                                     evaluate(
                                         "JSON.stringify(await __catalogProviders[${quote(
                                             providerId,
-                                        )}].library(${codec.encodeToString(request)}))",
+                                        )}].library(${bridgeCodec.encodeToString(request)}))",
                                     ),
                                 )
 
@@ -2288,7 +2289,7 @@ class Runtime(
                                     evaluate(
                                         "JSON.stringify(await __catalogProviders[${quote(
                                             providerId,
-                                        )}].setSongVote(${codec.encodeToString(request)}))",
+                                        )}].setSongVote(${bridgeCodec.encodeToString(request)}))",
                                     ),
                                 )
                         }
@@ -2313,7 +2314,7 @@ class Runtime(
                 context.registerMetadata(
                     object : MetadataProvider {
                         override suspend fun resolve(track: Track): Track =
-                            bridgeCodec.decodeFromString(evaluate("JSON.stringify(await __metadataFn(${codec.encodeToString(track)}))"))
+                            bridgeCodec.decodeFromString(evaluate("JSON.stringify(await __metadataFn(${bridgeCodec.encodeToString(track)}))"))
                     },
                 )
                 null
@@ -2328,7 +2329,7 @@ class Runtime(
 
                         override suspend fun resolve(request: AudioRequest): AudioResolution =
                             bridgeCodec.decodeFromString(
-                                evaluate("JSON.stringify(await __audioFns[${quote(name)}](${codec.encodeToString(request)}))"),
+                                evaluate("JSON.stringify(await __audioFns[${quote(name)}](${bridgeCodec.encodeToString(request)}))"),
                             )
                     },
                 )
@@ -2350,13 +2351,13 @@ class Runtime(
             }
             sockets.startDelivery()
             @OptIn(FlowPreview::class)
-            val playbackChanges = player.state.sample(250)
-            observeUi("playback_changed", playbackChanges) { codec.encodeToString(it) }
+            val playbackChanges = player.state.sample(250).filter { appForeground.value }
+            observeUi("playback_changed", playbackChanges) { bridgeCodec.encodeToString(it) }
             observeUi("ui_home_changed", homes.pages) { "{}" }
-            observeUi("navigation_changed", host.navigation.destination) { codec.encodeToString(it) }
-            observeUi("plugins_changed", plugins.map { pluginUiStates() }.distinctUntilChanged()) { codec.encodeToString(it) }
+            observeUi("navigation_changed", host.navigation.destination) { bridgeCodec.encodeToString(it) }
+            observeUi("plugins_changed", plugins.map { pluginUiStates() }.distinctUntilChanged()) { bridgeCodec.encodeToString(it) }
             (host as? UiLibraryHost)?.let { library ->
-                observeUi("library_changed", flow { emitAll(library.library(0, 100)) }) { codec.encodeToString(it) }
+                observeUi("library_changed", flow { emitAll(library.library(0, 100)) }) { bridgeCodec.encodeToString(it) }
             }
             events.subscribe(observers) { event ->
                 try {
@@ -2417,14 +2418,20 @@ class Runtime(
                 val slot = "__r_${evalSeq.incrementAndGet()}"
                 // Module top-level await cannot return directly; isolate each call in its own slot.
                 jsBudget {
+                    var consumed = false
                     try {
                         js!!.evaluate<Any?>("globalThis.$slot = $code;", asModule = true)
-                        js!!.evaluate<String>(
-                            "(() => { const v = globalThis.$slot; delete globalThis.$slot; return v ?? 'null'; })()",
-                        )
+                        val result =
+                            js!!.evaluate<String>(
+                                "(() => { const v = globalThis.$slot; delete globalThis.$slot; return v ?? 'null'; })()",
+                            )
+                        consumed = true
+                        result
                     } finally {
-                        runCatching {
-                            if (alive && js != null) js?.evaluate<Any?>("delete globalThis.$slot;")
+                        if (!consumed) {
+                            runCatching {
+                                if (alive && js != null) js?.evaluate<Any?>("delete globalThis.$slot;")
+                            }
                         }
                     }
                 }
@@ -2436,7 +2443,7 @@ class Runtime(
             target: UiTarget? = null,
         ) {
             if (js != null) {
-                val context = codec.encodeToString(target)
+                val context = bridgeCodec.encodeToString(target)
                 evaluate(
                     "JSON.stringify(await (() => {const fn=__actions[${quote(
                         action,

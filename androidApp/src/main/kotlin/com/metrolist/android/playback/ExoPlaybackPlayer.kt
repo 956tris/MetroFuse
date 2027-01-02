@@ -37,9 +37,11 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
@@ -64,6 +66,7 @@ import com.metrolist.shared.equalizer.EqualizerProfiles
 import com.metrolist.shared.model.MUSIC_VIDEO_TYPE_LIVE
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isLive
+import com.metrolist.shared.network.sharedOkHttpClient
 import com.metrolist.shared.playback.MusicQueue
 import com.metrolist.shared.playback.MusicQueueSnapshot
 import com.metrolist.shared.playback.PlaybackFailure
@@ -398,7 +401,7 @@ class ExoPlaybackPlayer(
     private val a2dpMonitor = BluetoothA2dpMonitor(this.context) { maybeRecoverAudioOutput(a2dpStateChanged = true) }
 
     private fun createPlayer(
-        bufferForPlaybackMs: Int = 2_000,
+        bufferForPlaybackMs: Int = 400,
         role: AndroidPlaybackPlayerRole = AndroidPlaybackPlayerRole.PRIMARY,
     ): ExoPlayer {
         // In a Mix the sink can already be playing the next song while the main thread still owns the old one.
@@ -645,6 +648,7 @@ class ExoPlaybackPlayer(
     private val displayVolumeState = MutableStateFlow(_volume.value)
     private val _playbackSpeed = MutableStateFlow(1f)
     private val _playbackPitch = MutableStateFlow(1f)
+    private val _sleepingForOffload = MutableStateFlow(false)
     private val _currentPosition = MutableStateFlow(0L)
     private val _bufferedPosition = MutableStateFlow(0L)
     private val _duration = MutableStateFlow(0L)
@@ -945,6 +949,7 @@ class ExoPlaybackPlayer(
         object : ExoPlayer.AudioOffloadListener {
             override fun onSleepingForOffloadChanged(sleepingForOffload: Boolean) {
                 if (source !== exo) return
+                _sleepingForOffload.value = sleepingForOffload
                 recordPlaybackState("Android offload sleep changed.")
             }
         }
@@ -987,10 +992,13 @@ class ExoPlaybackPlayer(
                     _playbackSpeed,
                 ) { playing, wantsPlayback, state, visible, speed ->
                     Triple(shouldSamplePlaybackProgress(playing, wantsPlayback, state), visible, speed)
-                }.combine(snapshotFlow { Settings.shared.crossfadeEnabled to Settings.shared.crossfadeDuration }) { playback, crossfade ->
-                    playback to crossfade
-                }.collectLatest { (playback, crossfade) ->
-                    val (sampleProgress, visible, speed) = playback
+                }.combine(_sleepingForOffload) { playback, sleepingForOffload ->
+                    playback to sleepingForOffload
+                }.combine(snapshotFlow { Settings.shared.crossfadeEnabled to Settings.shared.crossfadeDuration }) { (playback, sleepingForOffload), crossfade ->
+                    Triple(playback, sleepingForOffload, crossfade)
+                }.collectLatest { (playback, sleepingForOffload, crossfade) ->
+                    val (baseSampleProgress, visible, speed) = playback
+                    val sampleProgress = baseSampleProgress && !(sleepingForOffload && !visible)
                     updateProgressState(reportSample = true)
                     // UI consumers interpolate between samples per frame; faster publishing redraws the window on every tick.
                     while (sampleProgress && controllerClock == null) {
@@ -1117,6 +1125,7 @@ class ExoPlaybackPlayer(
         )
         exo.pause()
         exo.stop()
+        exo.setWakeMode(C.WAKE_MODE_LOCAL)
         sabrPlaybackCache.release(activeAudioSource)
         activeAudioSource?.closePlaybackSource()
         activeAudioSource = null
@@ -1831,7 +1840,7 @@ class ExoPlaybackPlayer(
             if (spliceProcessors[exo]?.mixing != mixing) applyAudioPreferences()
             val mixPair = mixing && queue.peekNext()?.let { isMixingPair(currentSong.value, it) } == true
             val gapless =
-                mixPair && startPaused && positionMs == 0L && !resource.hasVideo && !resource.isLive &&
+                startPaused && positionMs == 0L && !resource.hasVideo && !resource.isLive &&
                     currentResource?.hasVideo == false && currentResource?.isLive == false &&
                     // The next song cannot join a player whose renderers were chosen for the other mode.
                     spliceProcessors[exo]?.mixing == mixing &&
@@ -2175,18 +2184,20 @@ class ExoPlaybackPlayer(
                 ).canOffload
         val mode =
             if (canOffload) AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED else AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        val offloadPrefs =
+            AudioOffloadPreferences
+                .Builder()
+                .setAudioOffloadMode(mode)
+                .setIsGaplessSupportRequired(false)
+                .build()
+        silenceSupport[player]?.audioOffloadPreferences = offloadPrefs
         val current = player.trackSelectionParameters.audioOffloadPreferences
-        if (current.audioOffloadMode == mode && (!canOffload || current.isGaplessSupportRequired)) return
+        if (current.audioOffloadMode == mode && (!canOffload || !current.isGaplessSupportRequired)) return
         player.trackSelectionParameters =
             player.trackSelectionParameters
                 .buildUpon()
-                .setAudioOffloadPreferences(
-                    AudioOffloadPreferences
-                        .Builder()
-                        .setAudioOffloadMode(mode)
-                        .setIsGaplessSupportRequired(true)
-                        .build(),
-                ).build()
+                .setAudioOffloadPreferences(offloadPrefs)
+                .build()
     }
 
     override fun setCrossfadeVolumes(
@@ -3389,7 +3400,7 @@ class ExoPlaybackPlayer(
             )
         val now = SystemClock.elapsedRealtime()
         if (reportSample && !primaryHandlesAudioFocus) mixedAudioModeMonitor.poll(now)
-        if (reportSample && (lastAudioPositionLogMs == Long.MIN_VALUE || now - lastAudioPositionLogMs >= 5_000L)) {
+        if (BuildConfig.DEBUG && reportSample && (lastAudioPositionLogMs == Long.MIN_VALUE || now - lastAudioPositionLogMs >= 5_000L)) {
             lastAudioPositionLogMs = now
             recordPlaybackState("Android audio position sample.", mapOf("positionSampleElapsedRealtimeMs" to now.toString()))
         }
@@ -4135,7 +4146,7 @@ private fun buildDirectDataSourceFactory(
     return DefaultDataSource.Factory(
         context,
         StatusReportingHttpDataSourceFactory(
-            DefaultHttpDataSource.Factory().setDefaultRequestProperties(resource.headers),
+            OkHttpDataSource.Factory(sharedPlaybackOkHttpClient).setDefaultRequestProperties(resource.headers),
             onResponseStatus,
         ),
     )
@@ -4305,8 +4316,18 @@ private class SeekableMediaDataSource(
     override fun getUri(): android.net.Uri = uri
 }
 
+// Shared HTTP/2 multiplexed connection pool for instant media requests; 2m idle eviction protects mobile radio battery.
+private val sharedPlaybackOkHttpClient: OkHttpClient by lazy {
+    sharedOkHttpClient
+        .newBuilder()
+        .retryOnConnectionFailure(true)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+}
+
 private class StatusReportingHttpDataSourceFactory(
-    private val delegate: DefaultHttpDataSource.Factory,
+    private val delegate: HttpDataSource.Factory,
     private val onResponseStatus: (Int) -> Unit,
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource {
