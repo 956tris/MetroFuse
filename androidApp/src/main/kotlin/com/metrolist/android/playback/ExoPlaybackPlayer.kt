@@ -2742,6 +2742,7 @@ class ExoPlaybackPlayer(
                     if (recoveryPlaybackInstanceId != null) "recovery" else "queue_restore",
                     mapOf("reason" to if (freshAudioSession) "fresh_audio_session" else "prepare"),
                 )
+            val isFastStartUpgrade = preparationSeekSource.logDetails["reason"] == "fast_start_upgrade"
             val initialTargetPosition = if (recoveryPlaybackInstanceId != null) getRealtimePositionMs() else positionMs.coerceAtLeast(0L)
 
             if (!prepareInBackground) refreshPrimaryAudioFocus()
@@ -2888,7 +2889,8 @@ class ExoPlaybackPlayer(
                                 candidate.prepare()
                             }
                         } else {
-                            withTimeoutOrNull(PREPARATION_TIMEOUT_MS.milliseconds) {
+                            val preparationTimeoutMs = if (isFastStartUpgrade) 25_000L else PREPARATION_TIMEOUT_MS
+                            withTimeoutOrNull(preparationTimeoutMs.milliseconds) {
                                 when (
                                     val ready =
                                         awaitPlayerReady(candidate) {
@@ -2927,7 +2929,7 @@ class ExoPlaybackPlayer(
                                                         ),
                                                     retargets = retargets,
                                                     sourceSeekPending = sourceSeekPending,
-                                                    preservePosition = recoveryPlaybackInstanceId != null,
+                                                    preservePosition = recoveryPlaybackInstanceId != null && !isFastStartUpgrade,
                                                     catchUpAudioDrained = playoutCheckpoint?.let(playoutTracker::hasPlayed) != false,
                                                 )
                                             ) {
@@ -3071,7 +3073,7 @@ class ExoPlaybackPlayer(
                     prepareInBackground && !stalledSourceReplacement &&
                     (
                         shouldRetargetWarmedReplacement(targetPosition, candidate.currentPosition, warmingPlayback()) ||
-                            (recoveryPlaybackInstanceId != null && candidate.currentPosition < targetPosition)
+                            (recoveryPlaybackInstanceId != null && !isFastStartUpgrade && candidate.currentPosition < targetPosition)
                     )
                 ) {
                     onPrepareFailure(IOException("Media3 replacement lost position convergence"))

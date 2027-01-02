@@ -3218,17 +3218,31 @@ class MusicService :
                         null
                     } ?: return@launch
                 if (upgraded.url == player.currentPlaybackResource.value?.url) return@launch
+                PlaybackEventLog.info(
+                    PlaybackEventKind.PLAYER,
+                    "Fast-start upgrade resolved.",
+                    videoId = song.id,
+                    clientName = upgraded.clientName,
+                    profileId = upgraded.profileId,
+                    details =
+                        mapOf(
+                            "mimeType" to (upgraded.mimeType ?: "unknown"),
+                            "upgradeProviders" to upgradeProviderIds.joinToString(","),
+                        ),
+                )
                 val isStillCurrent = {
                     player.currentPlaybackInstanceId == playbackInstanceId &&
                         player.latestQueuePlaybackRequestId == queueRequestId &&
                         player.currentSong.value?.id == song.id &&
                         !transitions.isCrossfading &&
-                        !transitions.isAutomixArmed &&
+                        !transitions.hasStartedMix &&
                         !castManager.state.value.isConnected &&
                         !AndroidDeviceConnect.manager.remote.isFollowing
                 }
                 if (!isStillCurrent()) return@launch
-                val swapped =
+                val upgradeSeekSource = PlaybackSeekSource("recovery", mapOf("reason" to "fast_start_upgrade"))
+                var swapFailure: Throwable? = null
+                var swapped =
                     try {
                         player.prepareAndPlay(
                             song = song,
@@ -3238,17 +3252,60 @@ class MusicService :
                             positionMsProvider = player::getRealtimePositionMs,
                             playWhenReadyProvider = { player.wantsPlayback },
                             shouldCommit = isStillCurrent,
+                            onPrepareFailure = { swapFailure = it },
                             recoveryPlaybackInstanceId = playbackInstanceId,
-                            seekSource = PlaybackSeekSource("recovery", mapOf("reason" to "fast_start_upgrade")),
+                            seekSource = upgradeSeekSource,
                         )
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
+                        swapFailure = error
                         Timber.w(error, "Fast-start upgrade swap failed for %s", song.id)
                         false
                     }
+                if (!swapped && isStillCurrent()) {
+                    PlaybackEventLog.warn(
+                        PlaybackEventKind.PLAYER,
+                        "Fast-start background upgrade failed; falling back to foreground swap.",
+                        videoId = song.id,
+                        clientName = upgraded.clientName,
+                        profileId = upgraded.profileId,
+                        details = mapOf("reason" to (swapFailure?.message ?: swapFailure?.javaClass?.simpleName ?: "returned_false")),
+                    )
+                    swapped =
+                        try {
+                            player.prepareAndPlay(
+                                song = song,
+                                resource = upgraded,
+                                positionMs = player.getRealtimePositionMs(),
+                                resumePlayback = player.wantsPlayback,
+                                positionMsProvider = player::getRealtimePositionMs,
+                                playWhenReadyProvider = { player.wantsPlayback },
+                                shouldCommit = isStillCurrent,
+                                onPrepareFailure = { swapFailure = it },
+                                recoveryPlaybackInstanceId = playbackInstanceId,
+                                replaceInForeground = true,
+                                seekSource = upgradeSeekSource,
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            swapFailure = error
+                            Timber.w(error, "Fast-start foreground fallback failed for %s", song.id)
+                            false
+                        }
+                }
                 if (swapped) {
                     Timber.i("Seamlessly upgraded %s to %s", song.id, upgraded.clientName ?: "preferred source")
+                } else if (isStillCurrent()) {
+                    PlaybackEventLog.warn(
+                        PlaybackEventKind.PLAYER,
+                        "Fast-start upgrade did not apply.",
+                        videoId = song.id,
+                        clientName = upgraded.clientName,
+                        profileId = upgraded.profileId,
+                        details = mapOf("reason" to (swapFailure?.message ?: swapFailure?.javaClass?.simpleName ?: "returned_false")),
+                    )
                 }
             }
     }
