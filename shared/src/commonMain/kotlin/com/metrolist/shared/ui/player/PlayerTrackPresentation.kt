@@ -53,11 +53,21 @@ internal fun playerArtworkRequestSize(
     thumbnailStyle: PlayerThumbnailStyle,
     isFullscreen: Boolean,
 ): IntSize {
-    if (isFullscreen || thumbnailStyle != PlayerThumbnailStyle.COMPACT) {
-        return IntSize(minOf(windowSize.width, 1080), minOf(windowSize.height, 1080))
-    }
-    val edge = minOf(windowSize.width, windowSize.height, 1080)
+    if (isFullscreen || thumbnailStyle != PlayerThumbnailStyle.COMPACT) return windowSize
+    val edge = minOf(windowSize.width, windowSize.height)
     return IntSize(edge, edge)
+}
+
+private const val MAX_PLAYER_ARTWORK_DECODE_PX = 1080
+
+private fun IntSize.cappedForArtworkDecode(): IntSize {
+    val longest = maxOf(width, height)
+    if (longest <= MAX_PLAYER_ARTWORK_DECODE_PX || longest <= 0) return this
+    val scale = MAX_PLAYER_ARTWORK_DECODE_PX.toFloat() / longest
+    return IntSize(
+        width = (width * scale).toInt().coerceAtLeast(1),
+        height = (height * scale).toInt().coerceAtLeast(1),
+    )
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -117,7 +127,8 @@ internal fun rememberPlayerTrackPresentation(
     val handoff = LocalPlayerArtworkHandoff.current
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val active = isScreenVisible && lifecycleState == Lifecycle.State.RESUMED
-    val presentation by produceState(PlayerTrackPresentation(), songs, context, size, active, handoff) {
+    val decodeSize = size.cappedForArtworkDecode()
+    val presentation by produceState(PlayerTrackPresentation(), songs, context, decodeSize, active, handoff) {
         if (active) {
             songs
                 .withPlayerTrackArtwork(initialArtwork = value.artwork) { url ->
@@ -126,7 +137,7 @@ internal fun rememberPlayerTrackPresentation(
                             ImageRequest
                                 .Builder(context)
                                 .data(url)
-                                .size(size.width.coerceAtLeast(1), size.height.coerceAtLeast(1))
+                                .size(decodeSize.width.coerceAtLeast(1), decodeSize.height.coerceAtLeast(1))
                                 .scale(Scale.FILL)
                                 .configurePreparedArtwork()
                                 .build()
@@ -140,15 +151,15 @@ internal fun rememberPlayerTrackPresentation(
         }
     }
     val request =
-        remember(context, presentation.artwork.url, size) {
+        remember(context, presentation.artwork.url, decodeSize) {
             ImageRequest
                 .Builder(context)
                 .data(presentation.artwork.url)
-                .size(size.width.coerceAtLeast(1), size.height.coerceAtLeast(1))
+                .size(decodeSize.width.coerceAtLeast(1), decodeSize.height.coerceAtLeast(1))
                 .scale(Scale.FILL)
                 .configurePreparedArtwork()
                 .build()
         }
-    PrefetchPlayerArtwork(request, size, adjacentArtworkUrls.takeIf { active }.orEmpty())
+    PrefetchPlayerArtwork(request, decodeSize, adjacentArtworkUrls.takeIf { active }.orEmpty())
     return presentation
 }
