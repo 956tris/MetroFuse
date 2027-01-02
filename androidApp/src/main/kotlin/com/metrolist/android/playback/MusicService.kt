@@ -3186,8 +3186,7 @@ class MusicService :
         val connectivityManager = getSystemService(ConnectivityManager::class.java) ?: return false
         val network = connectivityManager.activeNetwork ?: return false
         val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
-        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
-            caps.linkDownstreamBandwidthKbps in 1..2500
+        return caps.linkDownstreamBandwidthKbps in 1..2500
     }
 
     private fun scheduleFastStartUpgrade(
@@ -3201,15 +3200,17 @@ class MusicService :
         if (upgradeProviderIds.isEmpty()) return
         if (quality == AudioQuality.AUTO && isMeteredOrSlowNetwork()) return
         fastStartUpgradeJob =
-            serviceScope.launch(Dispatchers.IO) {
+            serviceScope.launch {
                 val upgraded =
                     try {
-                        PluginServicesStore.current?.resolveProviders(
-                            song.id,
-                            song,
-                            quality,
-                            upgradeProviderIds.toSet(),
-                        )
+                        withContext(Dispatchers.IO) {
+                            PluginServicesStore.current?.resolveProviders(
+                                song.id,
+                                song,
+                                quality,
+                                upgradeProviderIds.toSet(),
+                            )
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
@@ -3228,17 +3229,24 @@ class MusicService :
                 }
                 if (!isStillCurrent()) return@launch
                 val swapped =
-                    player.prepareAndPlay(
-                        song = song,
-                        resource = upgraded,
-                        positionMs = player.getRealtimePositionMs(),
-                        resumePlayback = player.wantsPlayback,
-                        positionMsProvider = player::getRealtimePositionMs,
-                        playWhenReadyProvider = { player.wantsPlayback },
-                        shouldCommit = isStillCurrent,
-                        recoveryPlaybackInstanceId = playbackInstanceId,
-                        seekSource = PlaybackSeekSource("recovery", mapOf("reason" to "fast_start_upgrade")),
-                    )
+                    try {
+                        player.prepareAndPlay(
+                            song = song,
+                            resource = upgraded,
+                            positionMs = player.getRealtimePositionMs(),
+                            resumePlayback = player.wantsPlayback,
+                            positionMsProvider = player::getRealtimePositionMs,
+                            playWhenReadyProvider = { player.wantsPlayback },
+                            shouldCommit = isStillCurrent,
+                            recoveryPlaybackInstanceId = playbackInstanceId,
+                            seekSource = PlaybackSeekSource("recovery", mapOf("reason" to "fast_start_upgrade")),
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Timber.w(error, "Fast-start upgrade swap failed for %s", song.id)
+                        false
+                    }
                 if (swapped) {
                     Timber.i("Seamlessly upgraded %s to %s", song.id, upgraded.clientName ?: "preferred source")
                 }
