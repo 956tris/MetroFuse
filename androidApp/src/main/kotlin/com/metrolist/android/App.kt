@@ -234,7 +234,9 @@ class App :
                             Snapshot.withMutableSnapshot { SongLikeState.initialize() }
                             AuthManager().restorePersistedSession()
                         }
-                        if (onboardingManager.isComplete) startDatabaseDependentServices()
+                        if (onboardingManager.isComplete) {
+                            get<CoroutineScope>().launch(Dispatchers.IO) { startDatabaseDependentServices() }
+                        }
                     },
                 )
                 restoringBackup = false
@@ -280,7 +282,9 @@ class App :
         migrateLegacyEqualizerProfiles()
         EqualizerProfiles.ensureDefaultProfile()
 
-        if (onboardingManager.isComplete) SentryManager.initialize(this)
+        if (onboardingManager.isComplete) {
+            CoroutineScope(Dispatchers.IO).launch { runCatching { SentryManager.initialize(this@App) } }
+        }
 
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())

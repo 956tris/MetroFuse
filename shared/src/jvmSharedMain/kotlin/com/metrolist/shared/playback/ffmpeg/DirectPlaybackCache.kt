@@ -193,7 +193,8 @@ object DirectPlaybackCache {
                     } else {
                         try {
                             if (output == null) {
-                                reconcileDirectory(directory)
+                                // Ensure directory exists cheaply without blocking first audio chunk on listFiles() scan.
+                                if (!directory.isDirectory) directory.mkdirs()
                                 file =
                                     file?.takeIf { it.isFile } ?: File.createTempFile("playback-", ".part", directory).also {
                                         file = it

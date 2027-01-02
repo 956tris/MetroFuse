@@ -20,7 +20,6 @@ private var checkedDatabaseStamp: String? = null
 actual fun getDatabaseBuilder(context: Any?): RoomDatabase.Builder<MusicDatabase> {
     val appContext = context as? Context ?: throw IllegalArgumentException("Context is required for Android")
     val dbFile = appContext.getDatabasePath("song.db")
-    checkAndroidDatabaseVersion(appContext)
     return Room
         .databaseBuilder<MusicDatabase>(
             context = appContext,

@@ -544,7 +544,6 @@ class Runtime(
                             },
                         )
                     }
-                    syncExternalPluginsLocked(allowAutoReactivate = false)
                     if (!recovery.value && !uiRecovery.isPluginStartupBlocked) {
                         val pending = desiredEnabled.toMutableSet()
                         while (pending.isNotEmpty()) {
@@ -582,6 +581,10 @@ class Runtime(
                     if (platform == "android") marker.delete()
                 }
                 if (enabledAny) refreshMetadata()
+                // Defer full PackageManager scan so cold-start playback never waits on 300+ installed APKs.
+                scope.launch(Dispatchers.IO) {
+                    runCatching { refreshExternalPlugins() }
+                }
             }
         }
 
