@@ -1241,7 +1241,7 @@ class ExoPlaybackPlayerTest {
         }
         player.resume()
         val incoming = ExoPlayer.Builder(application).build()
-        ReflectionHelpers.setField(player, "nextPlayer", incoming)
+        installNextPlayer(incoming)
         assertTrue(player.startNextPlayback())
         flushAudioFocusCommands(primary)
         val monitoring = ReflectionHelpers.getField<MixedAudioModeMonitor>(player, "mixedAudioModeMonitor")
@@ -1333,10 +1333,7 @@ class ExoPlaybackPlayerTest {
             player.prepareAndPlay(song(), downloadedResource(), resumePlayback = true)
         }
         val incoming = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
-        ExoPlaybackPlayer::class.java
-            .getDeclaredField("nextPlayer")
-            .apply { isAccessible = true }
-            .set(player, incoming)
+        installNextPlayer(incoming)
         assertTrue(player.startNextPlayback())
         val primary = underlyingPlayer()
 
@@ -1386,10 +1383,7 @@ class ExoPlaybackPlayerTest {
     @Test
     fun pausedSurfaceAttachmentKeepsBothPlayersPausedAndExportsTheirIntent() {
         val incoming = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
-        ExoPlaybackPlayer::class.java
-            .getDeclaredField("nextPlayer")
-            .apply { isAccessible = true }
-            .set(player, incoming)
+        installNextPlayer(incoming)
         underlyingPlayer().playWhenReady = true
         assertTrue(player.startNextPlayback())
         player.pause()
@@ -1417,10 +1411,7 @@ class ExoPlaybackPlayerTest {
     fun disconnectPauseStopsBothPlayersAndCancelsPendingFocusRecovery() {
         shadowOf(RuntimeEnvironment.getApplication().getSystemService(PowerManager::class.java)).turnScreenOn(false)
         val incoming = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
-        ExoPlaybackPlayer::class.java
-            .getDeclaredField("nextPlayer")
-            .apply { isAccessible = true }
-            .set(player, incoming)
+        installNextPlayer(incoming)
         underlyingPlayer().playWhenReady = true
         assertTrue(player.startNextPlayback())
         val listener =
@@ -1524,10 +1515,7 @@ class ExoPlaybackPlayerTest {
         processor.configure(AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_16BIT))
         processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
         normalizationProcessors()[incoming] = processor
-        ExoPlaybackPlayer::class.java
-            .getDeclaredField("nextPlayer")
-            .apply { isAccessible = true }
-            .set(player, incoming)
+        installNextPlayer(incoming)
         underlyingPlayer().playWhenReady = true
         player.setNextVolume(0f)
         incoming.volume = 1f
@@ -1554,10 +1542,7 @@ class ExoPlaybackPlayerTest {
     @Test
     fun pendingRecoveryPreventsStartingACrossfadeOnTheRetiringSession() {
         val incoming = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
-        ExoPlaybackPlayer::class.java
-            .getDeclaredField("nextPlayer")
-            .apply { isAccessible = true }
-            .set(player, incoming)
+        installNextPlayer(incoming)
         val transitions =
             ExoPlaybackPlayer::class.java.getDeclaredField("playbackTransitions").let {
                 it.isAccessible = true
@@ -1575,10 +1560,7 @@ class ExoPlaybackPlayerTest {
     @Test
     fun crossfadeKeepsBothPlayersRunningWithAudibleOutputUntilTheOutgoingTrackEnds() {
         val incoming = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
-        ExoPlaybackPlayer::class.java
-            .getDeclaredField("nextPlayer")
-            .apply { isAccessible = true }
-            .set(player, incoming)
+        installNextPlayer(incoming)
         player.setVolume(0.8f)
         player.setSleepTimerGain(0.5f)
         underlyingPlayer().playWhenReady = true
@@ -1602,10 +1584,7 @@ class ExoPlaybackPlayerTest {
     @Test
     fun preparedSuccessorStartsInEndCallbackBeforeQueueCompletionIsCollected() {
         val incoming = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
-        ExoPlaybackPlayer::class.java
-            .getDeclaredField("nextPlayer")
-            .apply { isAccessible = true }
-            .set(player, incoming)
+        installNextPlayer(incoming)
         ExoPlaybackPlayer::class.java
             .getDeclaredField("eofInstance")
             .apply { isAccessible = true }
@@ -1640,6 +1619,19 @@ class ExoPlaybackPlayerTest {
         assertEquals(1f, incoming.volume, 0f)
         assertEquals(listOf(7L), completions)
         collector.cancel()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun installNextPlayer(incoming: ExoPlayer) {
+        ReflectionHelpers.setField(player, "nextPlayer", incoming)
+        ReflectionHelpers.setField(
+            player,
+            "nextToken",
+            AndroidPlaybackPlayer.PlaybackPreloadToken(generation = 1L, playerInstanceId = 1L, videoId = "next", queueSongId = "next"),
+        )
+        val spliceProcessors = ReflectionHelpers.getField<MutableMap<ExoPlayer, AutomixSpliceAudioProcessor>>(player, "spliceProcessors")
+        val normalization = normalizationProcessors()[incoming] ?: NormalizationAudioProcessor { 1f }
+        spliceProcessors[incoming] = AutomixSpliceAudioProcessor(normalization)
     }
 
     @Suppress("UNCHECKED_CAST")

@@ -1063,6 +1063,7 @@ fun PlaylistScreen(
                     onHideFromLibrary = { HiddenLibraryItems.hide(playlist) }.takeUnless { isHistoryPlaylistId(playlist.id) },
                     onExport = { viewModel.withAllSongs { exportSongs = it } },
                     loadSongs = { songs },
+                    additionalActions = mixingMenuActions(playlist.id),
                 )
             }
         }

@@ -88,6 +88,7 @@ class AndroidRadioRepeatTest {
                     currentSongId?.let { queue.setQueue(listOf(seed.copy(id = "previous"), seed.copy(id = it), seed.copy(id = "next")), 1) }
                     var playbackRequests = 0
                     var queueRestores = 0
+                    var mixingOrigin: String? = null
                     val player =
                         Proxy.newProxyInstance(
                             AndroidPlaybackPlayer::class.java.classLoader,
@@ -120,6 +121,15 @@ class AndroidRadioRepeatTest {
                                 }
 
                                 "cancelNext" -> {
+                                    Unit
+                                }
+
+                                "getMixingOrigin" -> {
+                                    mixingOrigin
+                                }
+
+                                "setMixingOrigin" -> {
+                                    mixingOrigin = args?.getOrNull(0) as String?
                                     Unit
                                 }
 

@@ -7,6 +7,7 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.ui.components.localizedBuiltinPlaylist
 import com.metrolist.shared.ui.menu.MediaDownloadState
 import com.metrolist.shared.plugins.pluginMenuActions
+import com.metrolist.shared.ui.components.PlayerMenuAction
 import com.metrolist.shared.ui.menu.MediaMenuSheetContent
 import com.metrolist.shared.ui.menu.loadMediaItemSongs
 import dev.metrofuse.api.UiTarget
@@ -32,6 +33,7 @@ fun PlaylistMenu(
     loadSongs: suspend () -> List<SongItem> = { loadMediaItemSongs(playlist) },
     showSpeedDialAction: Boolean = true,
     hideFromLibraryLabel: String? = null,
+    additionalActions: List<PlayerMenuAction> = emptyList(),
 ) {
     val playlist = localizedBuiltinPlaylist(playlist)
     val download = rememberMediaDownloadAction(playlist, onDismiss, onDownload, loadSongs)
@@ -61,7 +63,17 @@ fun PlaylistMenu(
         )
     val pluginActions = pluginMenuActions("playlist.actions", onDismiss, UiTarget(playlist.id, playlist.title, "playlist"))
     MediaMenuBottomSheet(model = model, onDismissRequest = onDismiss, canDismiss = { !download.isConfirming() }) {
-        MediaMenuSheetContent(model.copy(actionGroups = model.actionGroups + listOf(listOfNotNull(download.trackingAction), pluginActions)))
+        MediaMenuSheetContent(
+            model.copy(
+                actionGroups =
+                    model.actionGroups +
+                        listOf(
+                            listOfNotNull(download.trackingAction),
+                            additionalActions,
+                            pluginActions,
+                        ),
+            ),
+        )
     }
     download.confirmationDialog(onDismiss)
 }

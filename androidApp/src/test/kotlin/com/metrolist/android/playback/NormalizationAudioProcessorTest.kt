@@ -19,7 +19,7 @@ class NormalizationAudioProcessorTest {
         fun processor(lufs: Double) =
             NormalizationAudioProcessor {
                 calculations++
-                playbackNormalizationGain(it?.loudnessDb, enabled, perceptualLoudnessDb = it?.perceptualLoudnessDb)
+                playbackNormalizationGain(it?.loudnessDb, enabled, perceptualLoudnessDb = it?.perceptualLoudnessDb).coerceAtLeast(1f)
             }.apply {
                 resource = PlaybackResource("song", "file:///song", emptyMap(), 0.0, null, perceptualLoudnessDb = lufs)
                 configure(AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_16BIT))

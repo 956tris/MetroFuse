@@ -189,6 +189,7 @@ class StartupShufflePersistenceTest {
         val queue = MusicQueue()
         var remote = CastState()
         val shuffle = MutableStateFlow(false)
+        var mixingOrigin: String? = null
 
         @Suppress("UNCHECKED_CAST")
         val player =
@@ -222,6 +223,15 @@ class StartupShufflePersistenceTest {
                     }
 
                     "cancelNext" -> {
+                        Unit
+                    }
+
+                    "getMixingOrigin" -> {
+                        mixingOrigin
+                    }
+
+                    "setMixingOrigin" -> {
+                        mixingOrigin = args?.getOrNull(0) as String?
                         Unit
                     }
 

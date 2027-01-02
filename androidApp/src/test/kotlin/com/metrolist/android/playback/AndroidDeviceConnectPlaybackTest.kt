@@ -59,6 +59,7 @@ class AndroidDeviceConnectPlaybackTest {
                 val resource = MutableStateFlow<PlaybackResource?>(null)
                 val wantsPlayback = MutableStateFlow(false)
                 var appliedPitch: Float? = null
+                var mixingOrigin: String? = null
                 var preparations = 0
                 var saves = 0
                 val player =
@@ -97,6 +98,15 @@ class AndroidDeviceConnectPlaybackTest {
                             }
 
                             "cancelNext", "setPlaybackSpeed", "pause" -> {
+                                Unit
+                            }
+
+                            "getMixingOrigin" -> {
+                                mixingOrigin
+                            }
+
+                            "setMixingOrigin" -> {
+                                mixingOrigin = args?.getOrNull(0) as String?
                                 Unit
                             }
 
