@@ -222,7 +222,8 @@ class PluginStreamResolverTest {
                 resolver.resolve("new")
                 resolver.resolve("new", audioQuality = AudioQuality.HIGH)
                 resolver.resolveRemote("new", ContentHints(), AudioQuality.AUTO)
-                assertEquals(listOf(AudioQuality.LOW, AudioQuality.HIGH, AudioQuality.AUTO), requests)
+                val expectedAuto = if (network.lowBandwidth) AudioQuality.LOW else AudioQuality.AUTO
+                assertEquals(listOf(expectedAuto, AudioQuality.HIGH, AudioQuality.AUTO), requests)
             }
             requests.clear()
             Settings.shared.offlineMode = true

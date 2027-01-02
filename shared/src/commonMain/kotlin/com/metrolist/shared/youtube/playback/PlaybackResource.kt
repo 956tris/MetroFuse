@@ -44,6 +44,7 @@ data class PlaybackResource(
     val allowPlaybackTrackingFallback: Boolean = false,
     val sabrTokenSupplier: (suspend () -> ByteArray?)? = null,
     val onSabrAttestationPending: (() -> Unit)? = null,
+    val customAudioSourceFactory: (() -> com.metrolist.shared.playback.SeekableMediaSource)? = null,
 ) {
     val networkUrl: String?
         get() =
@@ -53,7 +54,7 @@ data class PlaybackResource(
 
     val isDirectFile: Boolean
         get() =
-            !isSabr && !isHls &&
+            customAudioSourceFactory == null && !isSabr && !isHls &&
                 !mimeType.orEmpty().contains("dash+xml", ignoreCase = true) &&
                 !url.substringBefore('?').endsWith(".mpd", ignoreCase = true)
 

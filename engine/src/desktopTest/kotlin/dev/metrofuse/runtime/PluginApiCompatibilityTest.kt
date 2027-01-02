@@ -156,11 +156,12 @@ class PluginApiCompatibilityTest {
                 assertEquals(1, runtime.pipelines.search(SearchRequest("q"), setOf("compat.native.simple12")).tracks.size)
                 assertEquals(JsonPrimitive("1.2.0"), runtime.registry.invoke("compat.simple12/v1", buildJsonObject {})["api"])
 
-                // 5) Marketplace accepts both 1.1.0 and 1.2.0, rejects 1.0.0 / 1.3.0 / 2.0.0
+                // 5) Marketplace accepts 1.1.0, 1.2.0, and 1.3.0, rejects 1.0.0 / 1.4.0 / 2.0.0
                 val artifact = MarketplaceArtifact("https://example.org/plugin.mfp", digest, "plugin.mfp")
                 assertNotNull(MarketplaceEntry("p11", "P11", "A", "D", "1.0.0", "1.1.0", mapOf("universal" to artifact)).artifact("android"))
                 assertNotNull(MarketplaceEntry("p12", "P12", "A", "D", "1.0.0", "1.2.0", mapOf("universal" to artifact)).artifact("desktop"))
-                for (badApi in listOf("1.0.0", "1.3.0", "2.0.0")) {
+                assertNotNull(MarketplaceEntry("p13", "P13", "A", "D", "1.0.0", "1.3.0", mapOf("universal" to artifact)).artifact("android"))
+                for (badApi in listOf("1.0.0", "1.4.0", "2.0.0")) {
                     assertNull(MarketplaceEntry("bad", "Bad", "A", "D", "1.0.0", badApi, mapOf("universal" to artifact)).artifact("desktop"))
                     assertFailsWith<IllegalArgumentException> {
                         PackageStore.validateManifest(

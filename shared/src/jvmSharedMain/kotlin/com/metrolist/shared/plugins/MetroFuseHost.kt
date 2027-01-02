@@ -379,7 +379,7 @@ object MetroFuseHost : PluginServices {
     private val playlists = ConcurrentHashMap<String, CatalogPlaylist>()
     private val playlistOrder = LinkedHashMap<String, Unit>(256, 0.75f, true)
     private val supportedAudioTransports =
-        setOf(StreamTransport.DIRECT, StreamTransport.RANGE_HTTP, StreamTransport.HLS, StreamTransport.SABR_UMP)
+        setOf(StreamTransport.DIRECT, StreamTransport.RANGE_HTTP, StreamTransport.HLS, StreamTransport.SABR_UMP, StreamTransport.BYTE_STREAM)
     private var platform = "desktop"
     @Volatile private var appForeground = true
 
@@ -985,6 +985,33 @@ object MetroFuseHost : PluginServices {
             descriptor.transport in supportedAudioTransports,
         ) {
             "Unsupported plugin stream transport"
+        }
+        if (descriptor.transport == StreamTransport.BYTE_STREAM) {
+            val stream = runtime.openByteStream(descriptor.locator) ?: run {
+                runtime.log("host", "Rejected closed BYTE_STREAM from $provider")
+                return null
+            }
+            return PlaybackResource(
+                videoId = id,
+                url = descriptor.locator,
+                headers = emptyMap(),
+                loudnessDb = null,
+                expiresAt = null,
+                contentLengthBytes = descriptor.contentLength ?: stream.mediaSize,
+                mimeType = descriptor.mimeType ?: stream.mimeType,
+                codecs = descriptor.codec,
+                bitrate = descriptor.bitrate,
+                sampleRate = descriptor.sampleRate,
+                durationSeconds = descriptor.durationSeconds ?: song?.duration,
+                clientName = provider,
+                profileId = descriptor.attributes["matchProfile"] ?: provider,
+                requireBoundedRange = false,
+                useRangeChunks = false,
+                customAudioSourceFactory = {
+                    val active = requireNotNull(runtime.openByteStream(descriptor.locator)) { "Byte stream closed" }
+                    PluginByteStreamInputStream(active)
+                },
+            )
         }
         val sabr =
             try {

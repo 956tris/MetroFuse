@@ -110,7 +110,7 @@ internal class AndroidSecureSettings(
         }
 
     private fun migratePlaintextSecrets() {
-        if (preferences.getBoolean(MIGRATION_FLAG_KEY, false)) return
+        if (preferences.getBoolean(MIGRATION_FLAG_KEY, false) && secureSettingsKeys.none(delegate::hasKey)) return
         var allMigrated = true
         for (secretKey in secureSettingsKeys) {
             if (preferences.contains(secretKey)) {

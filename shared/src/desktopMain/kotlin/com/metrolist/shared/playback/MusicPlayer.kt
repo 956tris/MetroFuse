@@ -1955,7 +1955,10 @@ class MusicPlayer(
         resource: PlaybackResource,
         startPaused: Boolean,
     ): Boolean =
-        resource.sabrInputStream()?.let { input ->
+        resource.customAudioSourceFactory?.invoke()?.let { source ->
+            val input = source as java.io.InputStream
+            prepareStream(input, resource.maximumDirectInputSize(), startPaused)
+        } ?: resource.sabrInputStream()?.let { input ->
             prepareStream(input, resource.maximumSabrInputSize(), startPaused)
         } ?: resource.httpRangeInputStream()?.let { input ->
             prepareStream(input, resource.maximumDirectInputSize(), startPaused)

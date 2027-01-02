@@ -591,7 +591,7 @@ class SearchViewModelTest {
             try {
                 val viewModel = SearchViewModel(backgroundScope, YouTubeRepository(InnerTube(client, retryDelay = {})))
                 viewModel.onQueryChange("partial")
-                advanceTimeBy(200)
+                advanceTimeBy(120)
                 viewModel.onQueryChange("complete")
                 advanceTimeBy(300)
                 val suggestions = viewModel.uiState.first { it.searchSuggestions != null }

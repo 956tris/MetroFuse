@@ -108,6 +108,9 @@ class Runtime(
     }
 
     val pipelines = ProviderPipelines(registry, trackLookup = host.catalog::identify)
+    val byteStreams = PluginByteStreamRegistry()
+
+    fun openByteStream(locator: String): PluginByteStream? = byteStreams.get(locator)
     val libraryAccounts = MutableStateFlow<Map<String, PluginAccountState>>(emptyMap())
     val events = EngineEvents()
     val player: Player = host.playback
@@ -1446,6 +1449,7 @@ class Runtime(
 
         var js: QuickJs? = null
         var native: NativeHandle? = null
+        private val wasm = PluginWasmManager(p.directory)
         private val jsLoginState = MutableStateFlow(PluginLoginState())
 
         fun disconnectSockets() = sockets.disconnect()
@@ -2088,6 +2092,99 @@ class Runtime(
                     bridgeWaiters.decrementAndGet()
                 }
             }
+            q.asyncFunction("__readAssetBase64") { args ->
+                withBridgeWait {
+                    requireActive()
+                    val relativePath = args[0] as String
+                    PackageStore.validatePath(relativePath)
+                    val bytes =
+                        withContext(Dispatchers.IO) {
+                            val canonicalRoot = p.directory.canonicalPath + File.separator
+                            val file = File(p.directory, relativePath)
+                            require(file.canonicalPath.startsWith(canonicalRoot)) { "Asset path escapes plugin directory" }
+                            require(file.isFile && file.length() <= 8L * 1024 * 1024) { "Missing or oversized plugin asset" }
+                            file.readBytes()
+                        }
+                    java.util.Base64.getEncoder().encodeToString(bytes)
+                }
+            }
+            q.asyncFunction("__wasmLoad") { args ->
+                withBridgeWait {
+                    requireActive()
+                    val relativePath = args[0] as String
+                    withContext(Dispatchers.IO) { wasm.load(relativePath) }
+                }
+            }
+            q.function("__wasmExports") { args ->
+                requireActive()
+                codec.encodeToString(wasm.exports(args[0] as String))
+            }
+            q.function("__wasmCall") { args ->
+                requireActive()
+                val handle = args[0] as String
+                val fnName = args[1] as String
+                val fnArgs = codec.decodeFromString<List<Long>>(args[2] as String)
+                codec.encodeToString(wasm.call(handle, fnName, fnArgs))
+            }
+            q.function("__wasmMemorySize") { args ->
+                requireActive()
+                wasm.memorySize(args[0] as String)
+            }
+            q.function("__wasmReadMemory") { args ->
+                requireActive()
+                wasm.readMemoryBase64(args[0] as String, (args[1] as Number).toInt(), (args[2] as Number).toInt())
+            }
+            q.function("__wasmWriteMemory") { args ->
+                requireActive()
+                wasm.writeMemoryBase64(args[0] as String, (args[1] as Number).toInt(), args[2] as String)
+                null
+            }
+            q.function("__wasmDispose") { args ->
+                requireActive()
+                wasm.dispose(args[0] as String)
+                null
+            }
+            q.function("__byteStreamOpen") { args ->
+                requireActive()
+                val size = (args.getOrNull(0) as? Number)?.toLong()?.takeIf { it >= 0L }
+                val mime = (args.getOrNull(1) as? String)?.takeIf { it.isNotBlank() && it.length <= 128 }
+                lateinit var locator: String
+                val stream =
+                    object : PluginByteStream {
+                        override val mediaSize: Long? = size
+                        override val mimeType: String? = mime
+
+                        override suspend fun read(
+                            offset: Long,
+                            length: Int,
+                        ): ByteArray {
+                            val clamped = length.coerceIn(1, PluginByteStreamRegistry.MAX_READ_BYTES)
+                            val encoded =
+                                evaluate("JSON.stringify(await __byteStreamRead(${quote(locator)}, $offset, $clamped))")
+                            val decoded = codec.parseToJsonElement(encoded)
+                            val b64 = (decoded as? JsonPrimitive)?.contentOrNull ?: return ByteArray(0)
+                            if (b64.isEmpty() || b64 == "null") return ByteArray(0)
+                            return java.util.Base64.getDecoder().decode(b64)
+                        }
+
+                        override fun close() {
+                            if (alive && js != null) {
+                                observers.launch {
+                                    runCatching {
+                                        evaluate("JSON.stringify(await __byteStreamCloseCallback(${quote(locator)}))")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                locator = byteStreams.register(id, stream)
+                locator
+            }
+            q.function("__byteStreamClose") { args ->
+                val locator = args[0] as String
+                byteStreams.close(locator)
+                null
+            }
             q.asyncFunction("__socket") { args ->
                 requireActive()
                 require("network.websocket" in p.manifest.capabilities) { "WebSocket capability required" }
@@ -2466,6 +2563,8 @@ class Runtime(
                     }
                 } finally {
                     alive = false
+                    byteStreams.closeOwner(id)
+                    wasm.closeAll()
                     jsGate.withLock {
                         js?.close()
                         js = null
@@ -2502,7 +2601,55 @@ class Runtime(
 
         val BRIDGE =
             """
-            globalThis.__services = {}; globalThis.__actions = {}; globalThis.__events = {}; globalThis.__audioFns = {}; globalThis.__metadataSources = {}; globalThis.__audioSources = {}; globalThis.__hooks = {}; globalThis.__lyricsProviders = {}; globalThis.__searchProviders = {}; globalThis.__catalogProviders = {};
+            globalThis.__services = {}; globalThis.__actions = {}; globalThis.__events = {}; globalThis.__audioFns = {}; globalThis.__metadataSources = {}; globalThis.__audioSources = {}; globalThis.__hooks = {}; globalThis.__lyricsProviders = {}; globalThis.__searchProviders = {}; globalThis.__catalogProviders = {}; globalThis.__byteStreams = {};
+            const __B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+            const __B64_REV = new Int16Array(128).fill(-1);
+            for (let i = 0; i < __B64_ALPHA.length; i++) __B64_REV[__B64_ALPHA.charCodeAt(i)] = i;
+            const bytesToBase64 = input => {
+              const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+              let out = '';
+              for (let i = 0; i < bytes.length; i += 3) {
+                const a = bytes[i], b = i + 1 < bytes.length ? bytes[i + 1] : 0, c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+                const triple = (a << 16) | (b << 8) | c;
+                out += __B64_ALPHA[(triple >>> 18) & 63] + __B64_ALPHA[(triple >>> 12) & 63]
+                  + (i + 1 < bytes.length ? __B64_ALPHA[(triple >>> 6) & 63] : '=')
+                  + (i + 2 < bytes.length ? __B64_ALPHA[triple & 63] : '=');
+              }
+              return out;
+            };
+            const base64ToBytes = raw => {
+              if (!raw) return new Uint8Array(0);
+              const str = String(raw).replace(/\s+/g, '');
+              if (!str.length) return new Uint8Array(0);
+              const pad = str.endsWith('==') ? 2 : (str.endsWith('=') ? 1 : 0);
+              const out = new Uint8Array(((str.length * 3) >>> 2) - pad);
+              let p = 0;
+              for (let i = 0; i < str.length; i += 4) {
+                const v0 = __B64_REV[str.charCodeAt(i)] || 0;
+                const v1 = __B64_REV[str.charCodeAt(i + 1)] || 0;
+                const v2 = str[i + 2] === '=' ? 0 : (__B64_REV[str.charCodeAt(i + 2)] || 0);
+                const v3 = str[i + 3] === '=' ? 0 : (__B64_REV[str.charCodeAt(i + 3)] || 0);
+                const triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+                out[p++] = (triple >>> 16) & 255;
+                if (p < out.length) out[p++] = (triple >>> 8) & 255;
+                if (p < out.length) out[p++] = triple & 255;
+              }
+              return out;
+            };
+            globalThis.__byteStreamRead = async (locator, offset, length) => {
+              const spec = __byteStreams[locator];
+              if (!spec || typeof spec.read !== 'function') return '';
+              const chunk = await spec.read(Number(offset), Number(length));
+              if (!chunk) return '';
+              if (typeof chunk === 'string') return chunk;
+              return bytesToBase64(chunk);
+            };
+            globalThis.__byteStreamCloseCallback = async locator => {
+              const spec = __byteStreams[locator];
+              delete __byteStreams[locator];
+              if (spec && typeof spec.close === 'function') await spec.close();
+              return null;
+            };
             const requireFunction = fn => { if (typeof fn !== 'function') throw Error('Provider or callback must be a function'); return fn; };
             globalThis.__emit = async (event, data) => { for (const fn of (__events[event] || [])) await fn(data); };
             const fetchText = async (url, opts = {}) => {
@@ -2556,6 +2703,52 @@ class Runtime(
               http: async request => JSON.parse(await __http(JSON.stringify(request))),
               text: fetchText,
               json: async (url, opts = {}) => JSON.parse(await fetchText(url, opts)),
+              bytes: async (url, opts = {}) => {
+                const res = await host.http({
+                  url: String(url),
+                  method: opts.method || 'GET',
+                  headers: opts.headers || {},
+                  body: opts.body ?? null,
+                  bodyEncoding: opts.bodyEncoding || 'text',
+                  responseType: 'base64',
+                  maxBytes: opts.maxBytes ?? 8 * 1024 * 1024,
+                  timeoutMs: opts.timeoutMs ?? 15000
+                });
+                if ((res.status < 200 || res.status >= 300) && !opts.allowError) {
+                  throw Error('HTTP ' + res.status + ' for ' + url);
+                }
+                return base64ToBytes(res.body);
+              },
+              readAssetBytes: async path => base64ToBytes(await __readAssetBase64(String(path))),
+              wasm: Object.freeze({
+                load: async path => {
+                  const handle = await __wasmLoad(String(path));
+                  return Object.freeze({
+                    exports: () => JSON.parse(__wasmExports(handle)),
+                    call: (fn, ...args) => {
+                      const out = JSON.parse(__wasmCall(handle, String(fn), JSON.stringify(args.map(Number))));
+                      return out.length === 0 ? null : (out.length === 1 ? out[0] : out);
+                    },
+                    memorySize: () => __wasmMemorySize(handle),
+                    readMemory: (offset, length) => __wasmReadMemory(handle, Number(offset), Number(length)),
+                    readBytes: (offset, length) => base64ToBytes(__wasmReadMemory(handle, Number(offset), Number(length))),
+                    writeMemory: (offset, data) => __wasmWriteMemory(handle, Number(offset), typeof data === 'string' ? data : bytesToBase64(data)),
+                    dispose: () => __wasmDispose(handle)
+                  });
+                }
+              }),
+              openByteStream: spec => {
+                if (!spec || typeof spec.read !== 'function') throw Error('openByteStream requires a read(offset, length) function');
+                const size = spec.size != null && Number.isFinite(Number(spec.size)) ? Number(spec.size) : null;
+                const mimeType = spec.mimeType ? String(spec.mimeType) : null;
+                const locator = __byteStreamOpen(size, mimeType);
+                __byteStreams[locator] = spec;
+                return locator;
+              },
+              closeByteStream: locator => {
+                delete __byteStreams[locator];
+                __byteStreamClose(String(locator));
+              },
               socket: Object.freeze({open: async request => __socket('open',JSON.stringify(request)), send: async (id,text) => __socket('send',String(id),String(text)), receive: async (id,timeoutMs=10000) => JSON.parse(await __socket('receive',String(id),timeoutMs)), close: async id => __socket('close',String(id))}),
               track: async identity => JSON.parse(await __catalog(JSON.stringify(identity))),
               service: (name, fn) => { __services[name] = requireFunction(fn); __service(name); },

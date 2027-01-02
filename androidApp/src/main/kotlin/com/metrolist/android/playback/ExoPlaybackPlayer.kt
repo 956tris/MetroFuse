@@ -3947,8 +3947,12 @@ private fun buildAudioMediaSource(
     onAudioSourceOpened: (SeekableMediaSource) -> Unit = {},
     deferStart: Boolean = false,
 ): MediaSource {
+    val customFactory = resource.customAudioSourceFactory
     val factory: DataSource.Factory =
-        if (resource.isSabr) {
+        if (customFactory != null) {
+            val source = customFactory.invoke().also(onAudioSourceOpened)
+            DataSource.Factory { SeekableMediaDataSource(source) }
+        } else if (resource.isSabr) {
             val bootstrap = resource.sabrBootstrap ?: error("Missing SABR audio bootstrap")
             val source =
                 SabrInputStream(
@@ -3978,7 +3982,11 @@ private fun buildAudioMediaSource(
         }
     return buildStreamingMediaSource(
         factory,
-        if (resource.isSabr) "metrolist://sabr/${resource.videoId}" else resource.url,
+        when {
+            resource.customAudioSourceFactory != null -> "metrolist://stream/${resource.videoId}"
+            resource.isSabr -> "metrolist://sabr/${resource.videoId}"
+            else -> resource.url
+        },
         resource.mimeType,
         keepBufferDuringNetworkRecovery = true,
     )

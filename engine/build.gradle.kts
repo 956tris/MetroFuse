@@ -31,6 +31,7 @@ kotlin {
             dependsOn(commonMain.get())
             dependencies {
                 implementation("io.github.dokar3:quickjs-kt:1.0.15")
+                implementation("com.dylibso.chicory:runtime:1.0.0")
                 implementation(libs.okhttp)
             }
         }

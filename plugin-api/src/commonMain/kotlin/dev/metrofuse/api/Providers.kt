@@ -23,7 +23,7 @@ interface MetadataSource {
     val cacheTtlMillis: Long = 60_000,
     val configurations: Map<String, JsonObject> = emptyMap(),
 )
-@Serializable enum class StreamTransport { DIRECT, RANGE_HTTP, HLS, SABR_UMP, CUSTOM }
+@Serializable enum class StreamTransport { DIRECT, RANGE_HTTP, HLS, SABR_UMP, BYTE_STREAM, CUSTOM }
 @Serializable data class AudioCapabilities(
     val transports: Set<StreamTransport>, val codecs: Set<String> = emptySet(),
     val formats: Set<String> = emptySet(), val requirements: Set<String> = emptySet(),
