@@ -12,7 +12,7 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 
 internal fun playbackTargetBufferBytes(hasVideo: Boolean): Int =
     if (hasVideo) {
-        DefaultLoadControl.DEFAULT_VIDEO_BUFFER_SIZE_FOR_LOCAL_PLAYBACK + DefaultLoadControl.DEFAULT_AUDIO_BUFFER_SIZE
+        (12 * 1024 * 1024) + (2 * 1024 * 1024)
     } else {
         2 * 1024 * 1024
     }

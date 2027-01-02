@@ -51,6 +51,11 @@ private val liquidArtCache = mutableMapOf<String, LayerArt>()
 private var lastRenderedArt: LayerArt? = null
 private var globalLiquidRotationTimeMs = 0L
 
+fun clearLiquidArtCache() {
+    liquidArtCache.clear()
+    lastRenderedArt = null
+}
+
 private fun cacheLiquidArt(
     key: String,
     art: LayerArt,

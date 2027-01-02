@@ -51,7 +51,9 @@ import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.metrolist.shared.ui.components.LocalVisualWorkActive
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -233,11 +235,17 @@ private fun ProfilesPage(
             ),
         )
     }
-    DisposableEffect(Unit) {
-        AudioSpectrumMeter.addConsumer()
-        onDispose { AudioSpectrumMeter.removeConsumer() }
+    val visualWorkActive by LocalVisualWorkActive.current.collectAsState()
+    DisposableEffect(visualWorkActive) {
+        if (visualWorkActive) {
+            AudioSpectrumMeter.addConsumer()
+            onDispose { AudioSpectrumMeter.removeConsumer() }
+        } else {
+            onDispose {}
+        }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(visualWorkActive) {
+        if (!visualWorkActive) return@LaunchedEffect
         while (true) {
             val reduction = AudioSpectrumMeter.gainReductionDb
             meter =

@@ -2696,9 +2696,11 @@ class MusicService :
             }.distinctUntilChanged().collect { if (it != null) savePlaybackState() }
         }
         serviceScope.launch {
-            combine(player.isPlaying, player.currentPosition) { playing, position -> position.takeUnless { playing } }
-                .distinctUntilChanged()
-                .collect { position -> if (position != null) savePlaybackState() }
+            player.isPlaying.distinctUntilChanged().collectLatest { playing ->
+                if (!playing) {
+                    player.currentPosition.distinctUntilChanged().collect { savePlaybackState() }
+                }
+            }
         }
         serviceScope.launch {
             combine(player.queueSnapshots, repeatMode, snapshotFlow { player.mixingOrigin }) { queue, repeat, origin ->

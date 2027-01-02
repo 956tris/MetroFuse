@@ -113,13 +113,15 @@ suspend fun removeSongsFromStoredPlaylist(
             }
 
         if (remoteId != null) {
-            check(repository.canManagePlaylists()) { "YouTube Music sign-in is required" }
+            check(repository.canManagePlaylists()) { "Account sign-in is required" }
             val remoteRemovals =
                 matchedPairs.map { (song, matchedOccurrence) ->
                     val setVideoId =
                         song.playlistSetVideoId
                             ?: matchedOccurrence?.map?.setVideoId
-                    checkNotNull(setVideoId) { "Missing playlist item identifier" } to song.id
+                    val resolvedItemId =
+                        if (remoteId.startsWith("metrofuse:")) setVideoId.orEmpty() else checkNotNull(setVideoId) { "Missing playlist item identifier" }
+                    resolvedItemId to song.id
                 }
             repository.removePlaylistSongs(remoteId, remoteRemovals).getOrThrow()
         }
@@ -573,6 +575,11 @@ suspend fun addSongToStoredPlaylist(
                 database.dao().findPlaylistEntity(playlistId)
                     ?: database.dao().findPlaylistEntity(playlistId.removePrefix("VL"))
             val remoteId = remotePlaylistId(entity, playlistId)
+            if (entity == null && playlistId.startsWith("metrofuse:")) {
+                check(repository.canManagePlaylists())
+                repository.addToPlaylist(playlistId, song.id, allowDuplicate = allowDuplicate, notifyChange = true).getOrThrow()
+                return@withLock
+            }
             checkNotNull(entity)
             check(entity.isEditable)
             val targetLocalId = entity.id

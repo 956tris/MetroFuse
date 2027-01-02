@@ -1,10 +1,15 @@
 package dev.metrofuse.runtime
 
+import dev.metrofuse.api.CatalogPlaylist
 import dev.metrofuse.api.CatalogProvider
+import dev.metrofuse.api.CreatePlaylistRequest
+import dev.metrofuse.api.EditPlaylistRequest
 import dev.metrofuse.api.HomeShelf
 import dev.metrofuse.api.LibraryPage
 import dev.metrofuse.api.LibraryProvider
 import dev.metrofuse.api.LibraryRequest
+import dev.metrofuse.api.LibrarySaveRequest
+import dev.metrofuse.api.PlaylistTracksRequest
 import dev.metrofuse.api.SongVoteRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +89,123 @@ internal class CatalogLibrary(
 
     fun supportsSongVotes(owner: String): Boolean =
         registry.catalogProviders().any { it.owner == owner && (it.provider as? LibraryProvider)?.supportsSongVotes == true }
+
+    fun supportsPlaylistEdits(owner: String): Boolean =
+        registry.catalogProviders().any { it.owner == owner && (it.provider as? LibraryProvider)?.supportsPlaylistEdits == true }
+
+    fun supportsAlbumSave(owner: String): Boolean =
+        registry.catalogProviders().any { it.owner == owner && (it.provider as? LibraryProvider)?.supportsAlbumSave == true }
+
+    fun supportsArtistFollow(owner: String): Boolean =
+        registry.catalogProviders().any { it.owner == owner && (it.provider as? LibraryProvider)?.supportsArtistFollow == true }
+
+    private suspend fun <T> callLibraryMutation(
+        owner: String,
+        diagnosticName: String,
+        predicate: (LibraryProvider) -> Boolean,
+        fallback: T,
+        block: suspend (LibraryProvider) -> T,
+    ): T =
+        withContext(Dispatchers.Default) {
+            val entry =
+                registry.catalogProviders().firstOrNull {
+                    it.owner == owner && (it.provider as? LibraryProvider)?.let(predicate) == true
+                } ?: return@withContext fallback
+            val requestRevision = revision.get()
+            val epoch = registry.providerEpoch
+            val result =
+                registry.callProvider(entry.owner, diagnosticName) {
+                    withTimeoutOrNull(requestTimeoutMillis) {
+                        block(entry.provider as LibraryProvider)
+                    } ?: error("$diagnosticName request timed out")
+                }
+            if (requestRevision != revision.get() || epoch != registry.providerEpoch ||
+                registry.catalogProviders().none { it.id == entry.id && it.owner == owner && it.provider === entry.provider }
+            ) {
+                throw CancellationException("$diagnosticName account or provider changed")
+            }
+            result
+        }
+
+    suspend fun createPlaylist(
+        owner: String,
+        request: CreatePlaylistRequest,
+    ): CatalogPlaylist? {
+        require(request.title.isNotBlank() && request.title.length <= 256)
+        return callLibraryMutation(owner, "catalog.createPlaylist", LibraryProvider::supportsPlaylistEdits, null) {
+            it.createPlaylist(request)
+        }
+    }
+
+    suspend fun addToPlaylist(
+        owner: String,
+        request: PlaylistTracksRequest,
+    ): Boolean {
+        require(request.playlistId.isNotBlank() && request.trackIds.isNotEmpty())
+        return callLibraryMutation(owner, "catalog.addToPlaylist", LibraryProvider::supportsPlaylistEdits, false) {
+            it.addToPlaylist(request)
+        }
+    }
+
+    suspend fun removeFromPlaylist(
+        owner: String,
+        request: PlaylistTracksRequest,
+    ): Boolean {
+        require(request.playlistId.isNotBlank() && (request.trackIds.isNotEmpty() || request.itemIds.isNotEmpty()))
+        return callLibraryMutation(owner, "catalog.removeFromPlaylist", LibraryProvider::supportsPlaylistEdits, false) {
+            it.removeFromPlaylist(request)
+        }
+    }
+
+    suspend fun editPlaylist(
+        owner: String,
+        request: EditPlaylistRequest,
+    ): Boolean {
+        require(request.playlistId.isNotBlank())
+        return callLibraryMutation(owner, "catalog.editPlaylist", LibraryProvider::supportsPlaylistEdits, false) {
+            it.editPlaylist(request)
+        }
+    }
+
+    suspend fun deletePlaylist(
+        owner: String,
+        playlistId: String,
+    ): Boolean {
+        require(playlistId.isNotBlank())
+        return callLibraryMutation(owner, "catalog.deletePlaylist", LibraryProvider::supportsPlaylistEdits, false) {
+            it.deletePlaylist(playlistId)
+        }
+    }
+
+    suspend fun setPlaylistSaved(
+        owner: String,
+        request: LibrarySaveRequest,
+    ): Boolean {
+        require(request.id.isNotBlank())
+        return callLibraryMutation(owner, "catalog.setPlaylistSaved", LibraryProvider::supportsPlaylistEdits, false) {
+            it.setPlaylistSaved(request)
+        }
+    }
+
+    suspend fun setAlbumSaved(
+        owner: String,
+        request: LibrarySaveRequest,
+    ): Boolean {
+        require(request.id.isNotBlank())
+        return callLibraryMutation(owner, "catalog.setAlbumSaved", LibraryProvider::supportsAlbumSave, false) {
+            it.setAlbumSaved(request)
+        }
+    }
+
+    suspend fun setArtistFollowed(
+        owner: String,
+        request: LibrarySaveRequest,
+    ): Boolean {
+        require(request.id.isNotBlank())
+        return callLibraryMutation(owner, "catalog.setArtistFollowed", LibraryProvider::supportsArtistFollow, false) {
+            it.setArtistFollowed(request)
+        }
+    }
 
     suspend fun setSongVote(
         owner: String,

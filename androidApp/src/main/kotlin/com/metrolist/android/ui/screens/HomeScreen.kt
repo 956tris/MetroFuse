@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -337,7 +339,7 @@ fun HomeScreen(
                     }
 
                     !isOffline && !uiState.error.isNullOrBlank() -> {
-                        item {
+                        item(key = "home_error", contentType = "home_error") {
                             Column(
                                 modifier = Modifier.padding(16.dp),
                             ) {
@@ -362,7 +364,7 @@ fun HomeScreen(
                     }
 
                     else -> {
-                        item {
+                        item(key = "home_chips", contentType = "home_chips") {
                             ChipShelf(
                                 options = uiState.chips,
                                 selectedOption = selectedChip,
@@ -415,9 +417,9 @@ fun HomeScreen(
                 modifier =
                     Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(
-                            bottom = floatingActionsBottomInset.value,
-                        ),
+                        .offset {
+                            IntOffset(0, -floatingActionsBottomInset.value.roundToPx())
+                        },
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),

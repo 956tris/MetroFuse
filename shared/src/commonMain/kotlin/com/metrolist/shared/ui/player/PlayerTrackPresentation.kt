@@ -53,8 +53,10 @@ internal fun playerArtworkRequestSize(
     thumbnailStyle: PlayerThumbnailStyle,
     isFullscreen: Boolean,
 ): IntSize {
-    if (isFullscreen || thumbnailStyle != PlayerThumbnailStyle.COMPACT) return windowSize
-    val edge = minOf(windowSize.width, windowSize.height)
+    if (isFullscreen || thumbnailStyle != PlayerThumbnailStyle.COMPACT) {
+        return IntSize(minOf(windowSize.width, 1080), minOf(windowSize.height, 1080))
+    }
+    val edge = minOf(windowSize.width, windowSize.height, 1080)
     return IntSize(edge, edge)
 }
 

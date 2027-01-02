@@ -7,6 +7,7 @@
 
 package com.metrolist.android.utils
 
+import android.app.ActivityManager
 import android.content.Context
 import coil3.ImageLoader
 import coil3.annotation.ExperimentalCoilApi
@@ -38,11 +39,17 @@ private const val MAX_REMOTE_ARTWORK_BYTES = 12L * 1024 * 1024
 fun createAppImageLoader(context: Context): ImageLoader {
     val appContext = context.applicationContext
     val maxImageCacheSize = Settings.shared.maxImageCacheSize
-    val memoryCacheRatio = 0.25
+    val isLowRam = (appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+    val memoryCacheRatio = if (isLowRam) 0.10 else 0.15
+    val maxMemoryCacheBytes =
+        minOf(
+            (Runtime.getRuntime().maxMemory() * memoryCacheRatio).toLong(),
+            if (isLowRam) 32L * 1024 * 1024 else 48L * 1024 * 1024,
+        )
     val dispatcher =
         Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 16
+            maxRequests = 24
+            maxRequestsPerHost = 6
         }
     val okHttpClient =
         sharedOkHttpClient
@@ -71,7 +78,7 @@ fun createAppImageLoader(context: Context): ImageLoader {
             }.memoryCache {
                 MemoryCache
                     .Builder()
-                    .maxSizeBytes((Runtime.getRuntime().maxMemory() * memoryCacheRatio).toLong())
+                    .maxSizeBytes(maxMemoryCacheBytes)
                     .build()
             }.diskCache {
                 ResizableImageDiskCache(

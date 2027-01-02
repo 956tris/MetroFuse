@@ -145,7 +145,7 @@ fun AnimatedCoverVideo(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val active = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     val session = remember(url, headers, playbackResource, cacheKey, dataSourceFactory, clips, active) { ArtworkVideoSession() }
-    val frameSampler = remember(session) { CanvasFrameSampler() }
+    val frameSampler = remember(session) { CanvasFrameSampler(intervalMs = 200L) }
     var hasRenderedFrame by remember(session) { mutableStateOf(false) }
     var videoAspectRatio by remember(session) { mutableFloatStateOf(1f) }
 
@@ -249,6 +249,10 @@ fun AnimatedCoverVideo(
                         TextureView(viewContext).apply {
                             isOpaque = false
                             var currentZoom = 1f
+                            var letterboxSamples = 0
+                            var pingPongIndex = 0
+                            var bitmapA: android.graphics.Bitmap? = null
+                            var bitmapB: android.graphics.Bitmap? = null
                             surfaceTextureListener =
                                 object : TextureView.SurfaceTextureListener {
                                     override fun onSurfaceTextureAvailable(
@@ -257,6 +261,7 @@ fun AnimatedCoverVideo(
                                         height: Int,
                                     ) {
                                         currentZoom = 1f
+                                        letterboxSamples = 0
                                         session.attachSurface(Surface(texture))
                                     }
 
@@ -272,19 +277,46 @@ fun AnimatedCoverVideo(
                                         if (!active || !hasRenderedFrame) return
                                         val (sampleWidth, sampleHeight) =
                                             frameSampler.sampleSize(SystemClock.elapsedRealtime(), width, height) ?: return
-                                        val bitmap = runCatching { getBitmap(sampleWidth, sampleHeight) }.getOrNull() ?: return
-                                        val targetZoom = frameSampler.detectLetterboxZoom(bitmap)
-                                        if (abs(targetZoom - currentZoom) > 0.03f) {
-                                            currentZoom = targetZoom
-                                            val matrix = Matrix()
-                                            matrix.setScale(currentZoom, currentZoom, width / 2f, height / 2f)
-                                            setTransform(matrix)
+                                        val slot =
+                                            if (pingPongIndex == 0) {
+                                                val existing = bitmapA
+                                                if (existing != null && existing.width == sampleWidth && existing.height == sampleHeight) {
+                                                    existing
+                                                } else {
+                                                    android.graphics.Bitmap
+                                                        .createBitmap(sampleWidth, sampleHeight, android.graphics.Bitmap.Config.ARGB_8888)
+                                                        .also { bitmapA = it }
+                                                }
+                                            } else {
+                                                val existing = bitmapB
+                                                if (existing != null && existing.width == sampleWidth && existing.height == sampleHeight) {
+                                                    existing
+                                                } else {
+                                                    android.graphics.Bitmap
+                                                        .createBitmap(sampleWidth, sampleHeight, android.graphics.Bitmap.Config.ARGB_8888)
+                                                        .also { bitmapB = it }
+                                                }
+                                            }
+                                        val bitmap = runCatching { getBitmap(slot) }.getOrNull() ?: return
+                                        pingPongIndex = 1 - pingPongIndex
+                                        if (letterboxSamples < 2) {
+                                            letterboxSamples++
+                                            val targetZoom = frameSampler.detectLetterboxZoom(bitmap)
+                                            if (abs(targetZoom - currentZoom) > 0.03f) {
+                                                currentZoom = targetZoom
+                                                val matrix = Matrix()
+                                                matrix.setScale(currentZoom, currentZoom, width / 2f, height / 2f)
+                                                setTransform(matrix)
+                                            }
                                         }
                                         callback(bitmap.asImageBitmap())
                                     }
 
                                     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
                                         currentZoom = 1f
+                                        letterboxSamples = 0
+                                        bitmapA = null
+                                        bitmapB = null
                                         frameSampler.reset()
                                         currentOnFrame.value?.invoke(null)
                                         // Keep the texture alive until the decoder has detached on its own looper.

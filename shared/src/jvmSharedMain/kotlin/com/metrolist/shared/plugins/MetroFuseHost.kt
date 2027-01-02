@@ -563,6 +563,7 @@ object MetroFuseHost : PluginServices {
             ).also {
                 it.registerHostAdminServices(platform)
                 it.setForeground(appForeground)
+                effectiveMusicFrontendOwner().takeIf(String::isNotEmpty)?.let(it.homes::preloadCached)
             }
         PluginServicesStore.current = this
         scope.launch {
@@ -621,6 +622,9 @@ object MetroFuseHost : PluginServices {
                                                             it.title,
                                                             it.artwork.takeIf(String::isNotBlank),
                                                             author = it.author,
+                                                            songCount = it.trackCount?.toString(),
+                                                            isEditable = it.editable,
+                                                            description = it.description.takeIf(String::isNotBlank),
                                                         )
                                                     }
                                             },
@@ -649,13 +653,18 @@ object MetroFuseHost : PluginServices {
         }
         scope.launch {
             ready.await()
+            var lastLocale: Pair<String, String>? = null
             combine(
                 musicFrontendOwnerChanges(),
                 snapshotFlow {
                     Settings.shared.contentLanguage to Settings.shared.contentCountry
                 },
-            ) { owner, _ -> owner }
-                .collect { owner -> if (owner.isNotEmpty()) refreshHome(owner, force = true) }
+            ) { owner, locale -> owner to locale }
+                .collect { (owner, locale) ->
+                    val localeChanged = lastLocale != null && lastLocale != locale
+                    lastLocale = locale
+                    if (owner.isNotEmpty()) refreshHome(owner, force = localeChanged)
+                }
         }
         scope.launch {
             try {
@@ -720,7 +729,9 @@ object MetroFuseHost : PluginServices {
     private fun songFor(track: Track): SongItem {
         require(track.id.isNotBlank() && track.title.isNotBlank() && track.extras.size <= 64) { "Invalid plugin track" }
         identities[track.id] = trackIdentity(track.id, track.extras)
-        return track.toSongItem(songs[track.id]).also(::remember)
+        val item = track.toSongItem(songs[track.id])
+        val uid = track.extras["playlistItemUid"]?.takeIf(String::isNotBlank)
+        return (if (uid != null && item.playlistSetVideoId == null) item.copy(playlistSetVideoId = uid) else item).also(::remember)
     }
 
     fun bindNavigator(navigator: Navigator): () -> Unit = navigation.bind(navigator, checkNotNull(hostScope))
@@ -1112,6 +1123,30 @@ object MetroFuseHost : PluginServices {
                 engine?.pipelines?.supportsSongVotes(owner) == true
         }
 
+    override val canManagePlaylists: Boolean
+        get() {
+            val owner = effectiveMusicFrontendOwner()
+            val account = PluginServicesStore.libraryAccounts.value[owner]
+            return owner.isNotEmpty() && account?.loggedIn == true && !account.busy &&
+                engine?.pipelines?.supportsPlaylistEdits(owner) == true
+        }
+
+    override val canSaveAlbums: Boolean
+        get() {
+            val owner = effectiveMusicFrontendOwner()
+            val account = PluginServicesStore.libraryAccounts.value[owner]
+            return owner.isNotEmpty() && account?.loggedIn == true && !account.busy &&
+                engine?.pipelines?.supportsAlbumSave(owner) == true
+        }
+
+    override val canFollowArtists: Boolean
+        get() {
+            val owner = effectiveMusicFrontendOwner()
+            val account = PluginServicesStore.libraryAccounts.value[owner]
+            return owner.isNotEmpty() && account?.loggedIn == true && !account.busy &&
+                engine?.pipelines?.supportsArtistFollow(owner) == true
+        }
+
     override suspend fun setSongVote(
         id: String,
         vote: SongVote,
@@ -1125,6 +1160,195 @@ object MetroFuseHost : PluginServices {
         val result = runtime.pipelines.setSongVote(owner, SongVoteRequest(id.removePrefix(prefix), TrackVote.valueOf(vote.name)))
         if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
             throw CancellationException("Song vote account changed")
+        }
+        return result
+    }
+
+    override suspend fun createPlaylist(
+        title: String,
+        description: String,
+        isPublic: Boolean,
+    ): PlaylistItem? {
+        ready.await()
+        val owner = effectiveMusicFrontendOwner()
+        if (!canManagePlaylists) return null
+        val accountKey = pluginLibraryAccountKey(owner)
+        val created =
+            runtime.pipelines.createPlaylist(
+                owner,
+                dev.metrofuse.api.CreatePlaylistRequest(title, description, isPublic),
+            ) ?: return null
+        if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
+            throw CancellationException("Playlist account changed")
+        }
+        retainLru(playlists, playlistOrder, 256, created.id, created)
+        return PlaylistItem(
+            id = created.id,
+            title = created.title,
+            thumbnail = created.artwork.takeIf(String::isNotBlank),
+            author = created.author,
+            songCount = (created.trackCount ?: created.tracks.size).toString(),
+            isEditable = true,
+            description = created.description.takeIf(String::isNotBlank),
+        )
+    }
+
+    override suspend fun addToPlaylist(
+        playlistId: String,
+        trackIds: List<String>,
+    ): Boolean {
+        ready.await()
+        val owner = effectiveMusicFrontendOwner()
+        if (!canManagePlaylists) return false
+        val prefix = "metrofuse:$owner:"
+        if (playlistId.startsWith("metrofuse:") && !playlistId.startsWith(prefix)) return false
+        val rawTracks =
+            trackIds.mapNotNull { id ->
+                if (id.startsWith("metrofuse:") && !id.startsWith(prefix)) null else id.removePrefix(prefix)
+            }
+        if (rawTracks.isEmpty()) return false
+        val accountKey = pluginLibraryAccountKey(owner)
+        val result =
+            runtime.pipelines.addToPlaylist(
+                owner,
+                dev.metrofuse.api.PlaylistTracksRequest(playlistId.removePrefix(prefix), rawTracks),
+            )
+        if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
+            throw CancellationException("Playlist account changed")
+        }
+        if (result) playlists.remove(playlistId)
+        return result
+    }
+
+    override suspend fun removeFromPlaylist(
+        playlistId: String,
+        trackIds: List<String>,
+        itemIds: List<String>,
+    ): Boolean {
+        ready.await()
+        val owner = effectiveMusicFrontendOwner()
+        if (!canManagePlaylists) return false
+        val prefix = "metrofuse:$owner:"
+        if (playlistId.startsWith("metrofuse:") && !playlistId.startsWith(prefix)) return false
+        val rawTracks =
+            trackIds.mapNotNull { id ->
+                if (id.startsWith("metrofuse:") && !id.startsWith(prefix)) null else id.removePrefix(prefix)
+            }
+        val accountKey = pluginLibraryAccountKey(owner)
+        val result =
+            runtime.pipelines.removeFromPlaylist(
+                owner,
+                dev.metrofuse.api.PlaylistTracksRequest(
+                    playlistId = playlistId.removePrefix(prefix),
+                    trackIds = rawTracks,
+                    itemIds = itemIds.filter(String::isNotBlank),
+                ),
+            )
+        if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
+            throw CancellationException("Playlist account changed")
+        }
+        if (result) playlists.remove(playlistId)
+        return result
+    }
+
+    override suspend fun editPlaylist(
+        playlistId: String,
+        title: String?,
+        description: String?,
+    ): Boolean {
+        ready.await()
+        val owner = effectiveMusicFrontendOwner()
+        if (!canManagePlaylists) return false
+        val prefix = "metrofuse:$owner:"
+        if (playlistId.startsWith("metrofuse:") && !playlistId.startsWith(prefix)) return false
+        val accountKey = pluginLibraryAccountKey(owner)
+        val result =
+            runtime.pipelines.editPlaylist(
+                owner,
+                dev.metrofuse.api.EditPlaylistRequest(playlistId.removePrefix(prefix), title, description),
+            )
+        if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
+            throw CancellationException("Playlist account changed")
+        }
+        if (result) playlists.remove(playlistId)
+        return result
+    }
+
+    override suspend fun deletePlaylist(playlistId: String): Boolean {
+        ready.await()
+        val owner = effectiveMusicFrontendOwner()
+        if (!canManagePlaylists) return false
+        val prefix = "metrofuse:$owner:"
+        if (playlistId.startsWith("metrofuse:") && !playlistId.startsWith(prefix)) return false
+        val accountKey = pluginLibraryAccountKey(owner)
+        val result = runtime.pipelines.deletePlaylist(owner, playlistId.removePrefix(prefix))
+        if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
+            throw CancellationException("Playlist account changed")
+        }
+        if (result) playlists.remove(playlistId)
+        return result
+    }
+
+    override suspend fun setPlaylistSaved(
+        playlistId: String,
+        saved: Boolean,
+    ): Boolean {
+        ready.await()
+        val owner = effectiveMusicFrontendOwner()
+        if (!canManagePlaylists) return false
+        val prefix = "metrofuse:$owner:"
+        if (playlistId.startsWith("metrofuse:") && !playlistId.startsWith(prefix)) return false
+        val accountKey = pluginLibraryAccountKey(owner)
+        val result =
+            runtime.pipelines.setPlaylistSaved(
+                owner,
+                dev.metrofuse.api.LibrarySaveRequest(playlistId.removePrefix(prefix), saved),
+            )
+        if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
+            throw CancellationException("Playlist account changed")
+        }
+        if (result) playlists.remove(playlistId)
+        return result
+    }
+
+    override suspend fun setAlbumSaved(
+        albumId: String,
+        saved: Boolean,
+    ): Boolean {
+        ready.await()
+        val owner = effectiveMusicFrontendOwner()
+        if (!canSaveAlbums) return false
+        val prefix = "metrofuse:$owner:"
+        if (albumId.startsWith("metrofuse:") && !albumId.startsWith(prefix)) return false
+        val accountKey = pluginLibraryAccountKey(owner)
+        val result =
+            runtime.pipelines.setAlbumSaved(
+                owner,
+                dev.metrofuse.api.LibrarySaveRequest(albumId.removePrefix(prefix), saved),
+            )
+        if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
+            throw CancellationException("Album account changed")
+        }
+        return result
+    }
+
+    override suspend fun setArtistFollowed(
+        artistId: String,
+        followed: Boolean,
+    ): Boolean {
+        ready.await()
+        val owner = effectiveMusicFrontendOwner()
+        if (!canFollowArtists) return false
+        val prefix = "metrofuse:$owner:"
+        if (artistId.startsWith("metrofuse:") && !artistId.startsWith(prefix)) return false
+        val accountKey = pluginLibraryAccountKey(owner)
+        val result =
+            runtime.pipelines.setArtistFollowed(
+                owner,
+                dev.metrofuse.api.LibrarySaveRequest(artistId.removePrefix(prefix), followed),
+            )
+        if (owner != effectiveMusicFrontendOwner() || accountKey != pluginLibraryAccountKey(owner)) {
+            throw CancellationException("Artist account changed")
         }
         return result
     }
@@ -1158,7 +1382,15 @@ object MetroFuseHost : PluginServices {
                     }
                     ?: item.playlist?.let {
                         retainLru(playlists, playlistOrder, 256, it.id, it)
-                        PlaylistItem(it.id, it.title, it.artwork.takeIf(String::isNotBlank), author = it.author)
+                        PlaylistItem(
+                            it.id,
+                            it.title,
+                            it.artwork.takeIf(String::isNotBlank),
+                            author = it.author,
+                            songCount = it.trackCount?.toString(),
+                            isEditable = it.editable,
+                            description = it.description.takeIf(String::isNotBlank),
+                        )
                     }
             }
         val votes =
@@ -1368,7 +1600,9 @@ object MetroFuseHost : PluginServices {
                         value.title,
                         value.artwork.takeIf(String::isNotBlank),
                         author = value.author,
-                        songCount = value.tracks.size.toString(),
+                        songCount = (value.trackCount ?: value.tracks.size).toString(),
+                        isEditable = value.editable,
+                        description = value.description.takeIf(String::isNotBlank),
                     ),
                 ),
             "songs" to value.tracks.map(::songFor),

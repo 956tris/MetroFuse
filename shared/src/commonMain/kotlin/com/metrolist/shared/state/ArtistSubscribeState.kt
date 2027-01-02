@@ -9,6 +9,7 @@ import com.metrolist.shared.api.YouTubeRepository
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.ArtistEntity
 import com.metrolist.shared.db.withDatabaseTransaction
+import com.metrolist.shared.playlist.LibraryBookmarkMutations
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -64,12 +65,15 @@ fun toggleArtistSubscription(
     artistSubscriptionMutex.withLock {
         val subscribed =
             try {
+                val accountKey = LibraryBookmarkMutations.capture().accountKey
                 val nextSubscribed = database.dao().getArtistById(artistId)?.bookmarkedAt == null
-                if (repository.hasAuthenticatedSession && !repository.subscribeChannel(artistId, nextSubscribed)) {
+                if (repository.canSubscribeArtists() && !repository.subscribeChannel(artistId, nextSubscribed)) {
                     onError()
                     return@withLock
                 }
-                database.updateArtistSubscribed(artistId, artistName, nextSubscribed)
+                database.updateArtistSubscribed(artistId, artistName, nextSubscribed).also {
+                    LibraryBookmarkMutations.record(accountKey, "artist:$artistId", nextSubscribed)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

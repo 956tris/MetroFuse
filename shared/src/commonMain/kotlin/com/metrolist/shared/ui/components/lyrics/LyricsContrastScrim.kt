@@ -22,7 +22,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toPixelMap
 import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
@@ -121,12 +120,16 @@ fun LyricsContrastScrim(
                 value =
                     withContext(Dispatchers.Default) {
                         val matrix = ColorMatrix().apply { setToSaturation(if (isLiquid) 2.5f else artworkSaturation) }
-                        bitmap?.toPixelMap()?.let { pixels ->
+                        bitmap?.let { img ->
+                            val pixelBuf = IntArray(1)
                             var bound = Color.Black
                             var transparent = false
                             repeat(64) { y ->
+                                val sy = y * img.height / 64
                                 repeat(64) { x ->
-                                    val pixel = pixels[x * pixels.width / 64, y * pixels.height / 64]
+                                    val sx = x * img.width / 64
+                                    img.readPixels(pixelBuf, startX = sx, startY = sy, width = 1, height = 1)
+                                    val pixel = Color(pixelBuf[0])
                                     bound = bound.upperBound(saturatedLyricsArtworkColor(pixel, matrix))
                                     if (pixel.alpha < 1f) transparent = true
                                 }

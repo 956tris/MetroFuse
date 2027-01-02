@@ -1894,7 +1894,43 @@ class Runtime(
 
                                 override val supportsLikedSongs: Boolean get() = it.supportsLikedSongs
 
+                                override val supportsPlaylistEdits: Boolean get() = it.supportsPlaylistEdits
+
+                                override val supportsAlbumSave: Boolean get() = it.supportsAlbumSave
+
+                                override val supportsArtistFollow: Boolean get() = it.supportsArtistFollow
+
                                 override suspend fun setSongVote(request: SongVoteRequest): Boolean = owned { it.setSongVote(request) }
+
+                                override suspend fun createPlaylist(
+                                    request: dev.metrofuse.api.CreatePlaylistRequest,
+                                ): CatalogPlaylist? = owned { it.createPlaylist(request) }
+
+                                override suspend fun addToPlaylist(
+                                    request: dev.metrofuse.api.PlaylistTracksRequest,
+                                ): Boolean = owned { it.addToPlaylist(request) }
+
+                                override suspend fun removeFromPlaylist(
+                                    request: dev.metrofuse.api.PlaylistTracksRequest,
+                                ): Boolean = owned { it.removeFromPlaylist(request) }
+
+                                override suspend fun editPlaylist(
+                                    request: dev.metrofuse.api.EditPlaylistRequest,
+                                ): Boolean = owned { it.editPlaylist(request) }
+
+                                override suspend fun deletePlaylist(playlistId: String): Boolean = owned { it.deletePlaylist(playlistId) }
+
+                                override suspend fun setPlaylistSaved(
+                                    request: dev.metrofuse.api.LibrarySaveRequest,
+                                ): Boolean = owned { it.setPlaylistSaved(request) }
+
+                                override suspend fun setAlbumSaved(
+                                    request: dev.metrofuse.api.LibrarySaveRequest,
+                                ): Boolean = owned { it.setAlbumSaved(request) }
+
+                                override suspend fun setArtistFollowed(
+                                    request: dev.metrofuse.api.LibrarySaveRequest,
+                                ): Boolean = owned { it.setArtistFollowed(request) }
                             }
                         }
                     registrations.catalogProvider(id, catalogWithExtensions(catalog, recommendations, library))
@@ -1915,7 +1951,7 @@ class Runtime(
                 }
             val q = QuickJs.create(Dispatchers.Default, ModuleLoader { name -> sources[name]?.let { ModuleContent.Source(it) } })
             js = q
-            q.memoryLimit = 32L * 1024 * 1024
+            q.memoryLimit = if (platform == "android") 20L * 1024 * 1024 else 32L * 1024 * 1024
             q.maxStackSize = 512L * 1024
             q.evaluationTimeoutMillis = 0
             q.function("__ui") { args ->
@@ -2368,19 +2404,42 @@ class Runtime(
                     } else {
                         null
                     }
+                val mutationCaps =
+                    (args.getOrNull(5) as? String)?.takeIf(String::isNotBlank)?.let {
+                        runCatching { codec.parseToJsonElement(it).jsonObject }.getOrNull()
+                    }
+                val hasCreatePlaylist = mutationCaps?.get("createPlaylist")?.jsonPrimitive?.content == "true"
+                val hasAddToPlaylist = mutationCaps?.get("addToPlaylist")?.jsonPrimitive?.content == "true"
+                val hasRemoveFromPlaylist = mutationCaps?.get("removeFromPlaylist")?.jsonPrimitive?.content == "true"
+                val hasEditPlaylist = mutationCaps?.get("editPlaylist")?.jsonPrimitive?.content == "true"
+                val hasDeletePlaylist = mutationCaps?.get("deletePlaylist")?.jsonPrimitive?.content == "true"
+                val hasSetPlaylistSaved = mutationCaps?.get("setPlaylistSaved")?.jsonPrimitive?.content == "true"
+                val hasSetAlbumSaved = mutationCaps?.get("setAlbumSaved")?.jsonPrimitive?.content == "true"
+                val hasSetArtistFollowed = mutationCaps?.get("setArtistFollowed")?.jsonPrimitive?.content == "true"
+                val hasAnyLibrary =
+                    args.getOrNull(2) == true || hasCreatePlaylist || hasAddToPlaylist || hasRemoveFromPlaylist ||
+                        hasEditPlaylist || hasDeletePlaylist || hasSetPlaylistSaved || hasSetAlbumSaved || hasSetArtistFollowed
                 val library =
-                    if (args.getOrNull(2) == true) {
+                    if (hasAnyLibrary) {
                         object : LibraryProvider {
                             override val supportsSongVotes = args.getOrNull(3) == true
 
                             override val supportsLikedSongs = args.getOrNull(4) == true
 
+                            override val supportsPlaylistEdits =
+                                hasCreatePlaylist || hasAddToPlaylist || hasRemoveFromPlaylist ||
+                                    hasEditPlaylist || hasDeletePlaylist || hasSetPlaylistSaved
+
+                            override val supportsAlbumSave = hasSetAlbumSaved
+
+                            override val supportsArtistFollow = hasSetArtistFollowed
+
                             override suspend fun library(request: LibraryRequest): LibraryPage =
                                 bridgeCodec.decodeFromString(
                                     evaluate(
-                                        "JSON.stringify(await __catalogProviders[${quote(
+                                        "JSON.stringify(await (__catalogProviders[${quote(
                                             providerId,
-                                        )}].library(${bridgeCodec.encodeToString(request)}))",
+                                        )}].library?.(${bridgeCodec.encodeToString(request)}) ?? {items:[]}))",
                                     ),
                                 )
 
@@ -2392,6 +2451,112 @@ class Runtime(
                                         )}].setSongVote(${bridgeCodec.encodeToString(request)}))",
                                     ),
                                 )
+
+                            override suspend fun createPlaylist(
+                                request: dev.metrofuse.api.CreatePlaylistRequest,
+                            ): CatalogPlaylist? =
+                                if (!hasCreatePlaylist) {
+                                    null
+                                } else {
+                                    bridgeCodec.decodeFromString(
+                                        evaluate(
+                                            "JSON.stringify(await (__catalogProviders[${quote(
+                                                providerId,
+                                            )}].createPlaylist(${bridgeCodec.encodeToString(request)}) ?? null))",
+                                        ),
+                                    )
+                                }
+
+                            override suspend fun addToPlaylist(request: dev.metrofuse.api.PlaylistTracksRequest): Boolean =
+                                if (!hasAddToPlaylist) {
+                                    false
+                                } else {
+                                    bridgeCodec.decodeFromString(
+                                        evaluate(
+                                            "JSON.stringify(Boolean(await __catalogProviders[${quote(
+                                                providerId,
+                                            )}].addToPlaylist(${bridgeCodec.encodeToString(request)})))",
+                                        ),
+                                    )
+                                }
+
+                            override suspend fun removeFromPlaylist(request: dev.metrofuse.api.PlaylistTracksRequest): Boolean =
+                                if (!hasRemoveFromPlaylist) {
+                                    false
+                                } else {
+                                    bridgeCodec.decodeFromString(
+                                        evaluate(
+                                            "JSON.stringify(Boolean(await __catalogProviders[${quote(
+                                                providerId,
+                                            )}].removeFromPlaylist(${bridgeCodec.encodeToString(request)})))",
+                                        ),
+                                    )
+                                }
+
+                            override suspend fun editPlaylist(request: dev.metrofuse.api.EditPlaylistRequest): Boolean =
+                                if (!hasEditPlaylist) {
+                                    false
+                                } else {
+                                    bridgeCodec.decodeFromString(
+                                        evaluate(
+                                            "JSON.stringify(Boolean(await __catalogProviders[${quote(
+                                                providerId,
+                                            )}].editPlaylist(${bridgeCodec.encodeToString(request)})))",
+                                        ),
+                                    )
+                                }
+
+                            override suspend fun deletePlaylist(playlistId: String): Boolean =
+                                if (!hasDeletePlaylist) {
+                                    false
+                                } else {
+                                    bridgeCodec.decodeFromString(
+                                        evaluate(
+                                            "JSON.stringify(Boolean(await __catalogProviders[${quote(
+                                                providerId,
+                                            )}].deletePlaylist(${quote(playlistId)})))",
+                                        ),
+                                    )
+                                }
+
+                            override suspend fun setPlaylistSaved(request: dev.metrofuse.api.LibrarySaveRequest): Boolean =
+                                if (!hasSetPlaylistSaved) {
+                                    false
+                                } else {
+                                    bridgeCodec.decodeFromString(
+                                        evaluate(
+                                            "JSON.stringify(Boolean(await __catalogProviders[${quote(
+                                                providerId,
+                                            )}].setPlaylistSaved(${bridgeCodec.encodeToString(request)})))",
+                                        ),
+                                    )
+                                }
+
+                            override suspend fun setAlbumSaved(request: dev.metrofuse.api.LibrarySaveRequest): Boolean =
+                                if (!hasSetAlbumSaved) {
+                                    false
+                                } else {
+                                    bridgeCodec.decodeFromString(
+                                        evaluate(
+                                            "JSON.stringify(Boolean(await __catalogProviders[${quote(
+                                                providerId,
+                                            )}].setAlbumSaved(${bridgeCodec.encodeToString(request)})))",
+                                        ),
+                                    )
+                                }
+
+                            override suspend fun setArtistFollowed(request: dev.metrofuse.api.LibrarySaveRequest): Boolean =
+                                if (!hasSetArtistFollowed) {
+                                    false
+                                } else {
+                                    bridgeCodec.decodeFromString(
+                                        evaluate(
+                                            "JSON.stringify(Boolean(await __catalogProviders[${quote(
+                                                providerId,
+                                            )}].setArtistFollowed(${bridgeCodec.encodeToString(request)})))",
+                                        ),
+                                    )
+                                }
                         }
                     } else {
                         null
@@ -2761,7 +2926,7 @@ class Runtime(
               audioSource: (id, capabilities, fn) => { __audioSources[id] = requireFunction(fn); __audioSource(id, JSON.stringify(capabilities)); },
               lyrics: (id, fn) => { __lyricsProviders[id] = requireFunction(fn); __lyrics(id); },
               search: (id, fn) => { __searchProviders[id] = requireFunction(fn); __search(id); },
-              catalog: (id, provider) => { if(!provider || !['album','artist','playlist','recommendations','library'].some(key=>typeof provider[key]==='function'))throw Error('Catalog requires a lookup callback');for(const key of ['album','artist','playlist','recommendations','library','setSongVote'])if(provider[key]!=null)requireFunction(provider[key]);__catalogProviders[id]=provider;__catalogProvider(id,typeof provider.recommendations==='function',typeof provider.library==='function',typeof provider.setSongVote==='function',provider.supportsLikedSongs===true); },
+              catalog: (id, provider) => { const mutKeys=['createPlaylist','addToPlaylist','removeFromPlaylist','editPlaylist','deletePlaylist','setPlaylistSaved','setAlbumSaved','setArtistFollowed']; if(!provider || !['album','artist','playlist','recommendations','library',...mutKeys].some(key=>typeof provider[key]==='function'))throw Error('Catalog requires a lookup callback');for(const key of ['album','artist','playlist','recommendations','library','setSongVote',...mutKeys])if(provider[key]!=null)requireFunction(provider[key]);const mutCaps={};for(const key of mutKeys)mutCaps[key]=typeof provider[key]==='function';__catalogProviders[id]=provider;__catalogProvider(id,typeof provider.recommendations==='function',typeof provider.library==='function',typeof provider.setSongVote==='function',provider.supportsLikedSongs===true,JSON.stringify(mutCaps)); },
               audio: (name, fn) => { __audioFns[name] = requireFunction(fn); __audio(name); }
             });
             globalThis.definePlugin = spec => {

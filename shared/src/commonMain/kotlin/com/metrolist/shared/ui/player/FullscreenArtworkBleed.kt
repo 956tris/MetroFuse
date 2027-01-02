@@ -34,9 +34,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import com.metrolist.shared.ui.utils.pixelsToImageBitmap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -72,7 +69,11 @@ private const val HALF_RES_SIGMA = 4f
 private const val QUARTER_RES_SIGMA = 8f
 private const val GRAIN_TILE = 64
 private const val GRAIN_ALPHA = 3
-private const val BLEED_CACHE_SIZE = 4
+private const val BLEED_CACHE_SIZE = 1
+
+fun clearFullscreenBleedCache() {
+    bleedCache.clear()
+}
 
 // Only the cover's bottom rows feed the area below it, so no large shape can be reflected there.
 private const val BLEED_SOURCE = 0.18f
@@ -428,20 +429,15 @@ internal suspend fun renderBleedRows(
         }
     }
     val levels =
-        coroutineScope {
-            usedFirst.indices
-                .map { level ->
-                    async(Dispatchers.Default) {
-                        val top = usedFirst[level]
-                        if (usedLast[level] < 0) {
-                            IntArray(0)
-                        } else if (level == 0) {
-                            canvas.copyOfRange(top * width, (usedLast[level] + 1) * width)
-                        } else {
-                            blurredRows(canvas, width, height, top, usedLast[level], BLUR_RADII[level] * unit / REFERENCE_WIDTH / 2f)
-                        }
-                    }
-                }.awaitAll()
+        usedFirst.indices.map { level ->
+            val top = usedFirst[level]
+            if (usedLast[level] < 0) {
+                IntArray(0)
+            } else if (level == 0) {
+                canvas.copyOfRange(top * width, (usedLast[level] + 1) * width)
+            } else {
+                blurredRows(canvas, width, height, top, usedLast[level], BLUR_RADII[level] * unit / REFERENCE_WIDTH / 2f)
+            }
         }
 
     val toneRed = (tone shr 16) and 0xFF

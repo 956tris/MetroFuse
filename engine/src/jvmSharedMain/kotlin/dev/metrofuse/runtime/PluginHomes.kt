@@ -94,6 +94,20 @@ class PluginHomes(
         getHome: suspend (HomeRequest) -> List<HomeShelf>,
     ) = bindPaged(owner) { request, _ -> HomePage(getHome(request)) }
 
+    fun preloadCached(owner: String) {
+        if (pages.value[owner]?.shelves?.isNotEmpty() == true) return
+        scope.launch(Dispatchers.IO) {
+            val cached = readCachedShelves(owner) ?: return@launch
+            pages.update { current ->
+                if (current[owner]?.shelves?.isNotEmpty() == true) {
+                    current
+                } else {
+                    current + (owner to PluginHomeState(shelves = cached, loaded = true))
+                }
+            }
+        }
+    }
+
     fun bindPaged(
         owner: String,
         getPage: suspend (HomeRequest, String?) -> HomePage,

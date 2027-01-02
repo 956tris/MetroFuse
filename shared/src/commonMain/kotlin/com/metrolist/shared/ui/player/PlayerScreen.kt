@@ -1090,7 +1090,7 @@ fun PlayerScreen(
                                                     { modifier, onFrame ->
                                                         canvasLayers.Render(
                                                             current = currentCanvasLayer,
-                                                            playing = true,
+                                                            playing = isPlaying && !uiState.isLyricsVisible,
                                                             onError = { layer -> viewModel.retryMusicVideoCanvas(layer.songId, layer.url) },
                                                             modifier = modifier,
                                                             onFrame = onFrame,
@@ -1147,7 +1147,7 @@ fun PlayerScreen(
                                     Box(Modifier.fillMaxSize()) {
                                         canvasLayers.Render(
                                             current = currentCanvasLayer,
-                                            playing = true,
+                                            playing = isPlaying && !uiState.isLyricsVisible,
                                             onError = { layer -> viewModel.retryMusicVideoCanvas(layer.songId, layer.url) },
                                             modifier = Modifier.fillMaxSize(),
                                         )

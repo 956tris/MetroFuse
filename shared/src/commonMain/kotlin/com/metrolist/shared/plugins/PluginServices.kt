@@ -142,9 +142,55 @@ interface PluginServices {
 
     val canSyncSongVotes: Boolean get() = false
 
+    val canManagePlaylists: Boolean get() = false
+
+    val canSaveAlbums: Boolean get() = false
+
+    val canFollowArtists: Boolean get() = false
+
     suspend fun setSongVote(
         id: String,
         vote: SongVote,
+    ): Boolean = false
+
+    suspend fun createPlaylist(
+        title: String,
+        description: String = "",
+        isPublic: Boolean = false,
+    ): PlaylistItem? = null
+
+    suspend fun addToPlaylist(
+        playlistId: String,
+        trackIds: List<String>,
+    ): Boolean = false
+
+    suspend fun removeFromPlaylist(
+        playlistId: String,
+        trackIds: List<String>,
+        itemIds: List<String> = emptyList(),
+    ): Boolean = false
+
+    suspend fun editPlaylist(
+        playlistId: String,
+        title: String? = null,
+        description: String? = null,
+    ): Boolean = false
+
+    suspend fun deletePlaylist(playlistId: String): Boolean = false
+
+    suspend fun setPlaylistSaved(
+        playlistId: String,
+        saved: Boolean,
+    ): Boolean = false
+
+    suspend fun setAlbumSaved(
+        albumId: String,
+        saved: Boolean,
+    ): Boolean = false
+
+    suspend fun setArtistFollowed(
+        artistId: String,
+        followed: Boolean,
     ): Boolean = false
 }
 

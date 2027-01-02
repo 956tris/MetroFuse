@@ -200,63 +200,69 @@ internal class AndroidQueueTransitions(
         }
 
         scope.launch {
-            combine(
-                player.currentPosition,
-                player.duration,
-                player.isPlaying,
-            ) { position, duration, isPlaying ->
-                Triple(position, duration, isPlaying)
-            }.collect { (position, duration, isPlaying) ->
-                armedAutomix?.let { automix ->
-                    val transition = automix.transition
-                    if (!player.isPreloadedPlaybackActive(automix.token)) {
-                        cancelNextTrackPreload(reason = "the player dropped the splice")
-                    } else if (position >= transition.fadeStartMs) {
-                        if (crossfadeController.state.value == null) {
-                            crossfadeController.start(automix.nextSong, player.currentSong.value, isMix = true)
+            snapshotFlow { Settings.shared.crossfadeEnabled || armedAutomix != null }
+                .distinctUntilChanged()
+                .collectLatest { active ->
+                    if (!active) return@collectLatest
+                    combine(
+                        player.currentPosition,
+                        player.duration,
+                        player.isPlaying,
+                    ) { position, duration, isPlaying ->
+                        Triple(position, duration, isPlaying)
+                    }.collect { (position, duration, isPlaying) ->
+                        armedAutomix?.let { automix ->
+                            val transition = automix.transition
+                            if (!player.isPreloadedPlaybackActive(automix.token)) {
+                                cancelNextTrackPreload(reason = "the player dropped the splice")
+                            } else if (position >= transition.fadeStartMs) {
+                                if (crossfadeController.state.value == null) {
+                                    crossfadeController.start(automix.nextSong, player.currentSong.value, isMix = true)
+                                }
+                                crossfadeController.update(transition.progressAt(position))
+                            } else {
+                                crossfadeController.cancel()
+                            }
+                            return@collect
                         }
-                        crossfadeController.update(transition.progressAt(position))
-                    } else {
-                        crossfadeController.cancel()
+                        val songs = player.songQueue.value
+                        val next =
+                            nextQueuedIndex(
+                                songs.size,
+                                player.currentMediaItemIndex.value,
+                                queue.repeatMode.value,
+                                queue.playlistPage?.hasMore == true,
+                            )?.let(songs::getOrNull)
+                                ?: return@collect
+                        val current = player.currentSong.value
+                        val isGapless =
+                            Settings.shared.crossfadeGapless && songsShareAlbum(current, next)
+                        val crossfadeDurationMs =
+                            playbackCrossfadeDurationMs(
+                                enabled = Settings.shared.crossfadeEnabled,
+                                preserveSameAlbumGapless = Settings.shared.crossfadeGapless,
+                                sameAlbum = isGapless,
+                                configuredDurationMs = (Settings.shared.crossfadeDuration * 1_000f).toLong().coerceAtLeast(1_000L),
+                                outgoingDurationMs = duration,
+                                incomingDurationMs = next.duration?.times(1_000L) ?: duration,
+                            )
+                        if (
+                            shouldStartAndroidCrossfade(
+                                playbackPositionMs = position,
+                                durationMs = duration,
+                                crossfadeDurationMs = crossfadeDurationMs,
+                                isPlaying = isPlaying,
+                                crossfadeEnabled = Settings.shared.crossfadeEnabled && !isMixing(current, next),
+                                // A new fade waits for the previous outgoing tail so it is not cut off.
+                                isCrossfading = isCrossfading,
+                                repeatMode = queue.repeatMode.value,
+                                isGapless = isGapless,
+                                stopAfterCurrentSong = sleepTimer.isStopAfterCurrentSong,
+                            )
+                        ) {
+                            startAndroidCrossfade()
+                        }
                     }
-                    return@collect
-                }
-                val songs = player.songQueue.value
-                val next =
-                    nextQueuedIndex(
-                        songs.size,
-                        player.currentMediaItemIndex.value,
-                        queue.repeatMode.value,
-                        queue.playlistPage?.hasMore == true,
-                    )?.let(songs::getOrNull)
-                        ?: return@collect
-                val current = player.currentSong.value
-                val isGapless =
-                    Settings.shared.crossfadeGapless && songsShareAlbum(current, next)
-                val crossfadeDurationMs =
-                    playbackCrossfadeDurationMs(
-                        enabled = Settings.shared.crossfadeEnabled,
-                        preserveSameAlbumGapless = Settings.shared.crossfadeGapless,
-                        sameAlbum = isGapless,
-                        configuredDurationMs = (Settings.shared.crossfadeDuration * 1_000f).toLong().coerceAtLeast(1_000L),
-                        outgoingDurationMs = duration,
-                        incomingDurationMs = next.duration?.times(1_000L) ?: duration,
-                    )
-                if (
-                    shouldStartAndroidCrossfade(
-                        playbackPositionMs = position,
-                        durationMs = duration,
-                        crossfadeDurationMs = crossfadeDurationMs,
-                        isPlaying = isPlaying,
-                        crossfadeEnabled = Settings.shared.crossfadeEnabled && !isMixing(current, next),
-                        // A new fade waits for the previous outgoing tail so it is not cut off.
-                        isCrossfading = isCrossfading,
-                        repeatMode = queue.repeatMode.value,
-                        isGapless = isGapless,
-                        stopAfterCurrentSong = sleepTimer.isStopAfterCurrentSong,
-                    )
-                ) {
-                    startAndroidCrossfade()
                 }
             }
         }

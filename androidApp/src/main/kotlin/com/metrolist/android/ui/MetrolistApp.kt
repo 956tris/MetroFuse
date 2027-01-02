@@ -2040,10 +2040,7 @@ private fun TopBarProfileAvatar(
         ) {
             if (accountName.isNotEmpty() && accountThumbnail.isNotEmpty()) {
                 val context = LocalContext.current
-                val startupPresentation = LocalStartupPresentation.current
-                var avatarReady by remember(accountThumbnail) { mutableStateOf(false) }
                 var avatarLoaded by remember(accountThumbnail) { mutableStateOf(false) }
-                SideEffect { startupPresentation?.avatarReady = avatarReady }
                 val request =
                     remember(context, accountThumbnail) {
                         ImageRequest
@@ -2063,11 +2060,7 @@ private fun TopBarProfileAvatar(
                 CoilAsyncImage(
                     model = request,
                     contentDescription = stringResource(Res.string.profile),
-                    onSuccess = {
-                        avatarLoaded = true
-                        avatarReady = true
-                    },
-                    onError = { avatarReady = true },
+                    onSuccess = { avatarLoaded = true },
                     modifier = Modifier.fillMaxSize().clip(CircleShape),
                 )
             } else {

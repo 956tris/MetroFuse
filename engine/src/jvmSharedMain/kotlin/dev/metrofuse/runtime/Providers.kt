@@ -891,8 +891,54 @@ class ProviderPipelines(
 
     fun supportsSongVotes(owner: String): Boolean = catalogLibrary.supportsSongVotes(owner)
 
+    fun supportsPlaylistEdits(owner: String): Boolean = catalogLibrary.supportsPlaylistEdits(owner)
+
+    fun supportsAlbumSave(owner: String): Boolean = catalogLibrary.supportsAlbumSave(owner)
+
+    fun supportsArtistFollow(owner: String): Boolean = catalogLibrary.supportsArtistFollow(owner)
+
     suspend fun setSongVote(
         owner: String,
         request: SongVoteRequest,
     ): Boolean = catalogLibrary.setSongVote(owner, request)
+
+    suspend fun createPlaylist(
+        owner: String,
+        request: dev.metrofuse.api.CreatePlaylistRequest,
+    ): CatalogPlaylist? = catalogLibrary.createPlaylist(owner, request)?.let { ownedPlaylist(owner, it) }
+
+    suspend fun addToPlaylist(
+        owner: String,
+        request: dev.metrofuse.api.PlaylistTracksRequest,
+    ): Boolean = catalogLibrary.addToPlaylist(owner, request)
+
+    suspend fun removeFromPlaylist(
+        owner: String,
+        request: dev.metrofuse.api.PlaylistTracksRequest,
+    ): Boolean = catalogLibrary.removeFromPlaylist(owner, request)
+
+    suspend fun editPlaylist(
+        owner: String,
+        request: dev.metrofuse.api.EditPlaylistRequest,
+    ): Boolean = catalogLibrary.editPlaylist(owner, request)
+
+    suspend fun deletePlaylist(
+        owner: String,
+        playlistId: String,
+    ): Boolean = catalogLibrary.deletePlaylist(owner, playlistId)
+
+    suspend fun setPlaylistSaved(
+        owner: String,
+        request: dev.metrofuse.api.LibrarySaveRequest,
+    ): Boolean = catalogLibrary.setPlaylistSaved(owner, request)
+
+    suspend fun setAlbumSaved(
+        owner: String,
+        request: dev.metrofuse.api.LibrarySaveRequest,
+    ): Boolean = catalogLibrary.setAlbumSaved(owner, request)
+
+    suspend fun setArtistFollowed(
+        owner: String,
+        request: dev.metrofuse.api.LibrarySaveRequest,
+    ): Boolean = catalogLibrary.setArtistFollowed(owner, request)
 }

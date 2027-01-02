@@ -323,6 +323,11 @@ class LibraryViewModel(
                 }
             }
             launch {
+                database?.dao()?.artistsBookmarkedByCreateDateAsc()?.distinctUntilChanged()?.collect {
+                    localReloads.trySend(Unit)
+                }
+            }
+            launch {
                 val dao = database?.dao() ?: return@launch
                 if (downloadedSongIds == null) {
                     dao.downloadedCollectionKeys().distinctUntilChanged().collect { localReloads.trySend(Unit) }
@@ -640,6 +645,20 @@ class LibraryViewModel(
                     }
                     val result = repository.getCompleteLibraryItemsResult(force = force, onPage = ::publish)
                     publish(result)
+                    val db = database
+                    if (db != null && result.items.isNotEmpty() && isCurrent()) {
+                        val remotePlaylists = result.items.filterIsInstance<PlaylistItem>().filter { it.id.startsWith("metrofuse:$owner:") }
+                        if (remotePlaylists.isNotEmpty()) {
+                            runCatching {
+                                LibraryBookmarkMutations.withLock {
+                                    db.syncRemotePlaylists(
+                                        remotePlaylists,
+                                        LibraryBookmarkMutations.newerChoices(bookmarkSnapshot).keys,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (result.complete) lastPluginRefreshEpoch = Clock.System.now().toEpochMilliseconds()
                     _uiState.update { it.copy(isLoading = false, isRefreshing = false, error = !result.complete) }
                 } catch (error: CancellationException) {

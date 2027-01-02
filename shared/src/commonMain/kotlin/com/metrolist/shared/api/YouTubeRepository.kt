@@ -2267,6 +2267,11 @@ class YouTubeRepository(
 
     suspend fun getUserPlaylistsResult(): LibraryItemsResult =
         try {
+            if (usePluginCatalog()) {
+                val result = getCompleteLibraryItemsResult(force = false)
+                val playlists = result.items.filterIsInstance<PlaylistItem>().filter { it.isEditable }
+                return result.copy(items = LibraryDeletionTracker.filterDeleted(playlists))
+            }
             val result = getPlaylistLibraryResult(innerTube.sessionSnapshot())
             val playlists = result.items.filterIsInstance<PlaylistItem>().filter(PlaylistItem::isUserPlaylist)
             result.copy(items = LibraryDeletionTracker.filterDeleted(playlists))
@@ -2375,7 +2380,28 @@ class YouTubeRepository(
             }
         }
 
-    fun canManagePlaylists(): Boolean = playlistEdits.canManagePlaylists()
+    fun canManagePlaylists(): Boolean =
+        if (usePluginCatalog()) PluginServicesStore.current?.canManagePlaylists == true else playlistEdits.canManagePlaylists()
+
+    fun canSaveAlbums(): Boolean =
+        if (usePluginCatalog()) PluginServicesStore.current?.canSaveAlbums == true else canManagePlaylists()
+
+    fun canSubscribeArtists(): Boolean =
+        if (usePluginCatalog()) PluginServicesStore.current?.canFollowArtists == true else hasAuthenticatedSession
+
+    suspend fun setAlbumSaved(
+        albumId: String,
+        playlistId: String?,
+        saved: Boolean,
+    ): Result<Unit> =
+        if (usePluginCatalog() || albumId.startsWith("metrofuse:")) {
+            runCatching {
+                val ok = PluginServicesStore.current?.setAlbumSaved(albumId, saved) == true
+                check(ok) { "Album save failed" }
+            }
+        } else {
+            setPlaylistSaved(checkNotNull(playlistId), saved)
+        }
 
     internal suspend fun saveAlbumToLibrary(albumId: String): AlbumItem {
         val session = innerTube.sessionSnapshot()
@@ -2397,7 +2423,15 @@ class YouTubeRepository(
     suspend fun setPlaylistSaved(
         playlistId: String,
         saved: Boolean,
-    ): Result<Unit> = playlistEdits.setPlaylistSaved(playlistId, saved)
+    ): Result<Unit> =
+        if (usePluginCatalog() || playlistId.startsWith("metrofuse:")) {
+            runCatching {
+                val ok = PluginServicesStore.current?.setPlaylistSaved(playlistId, saved) == true
+                check(ok) { "Playlist save failed" }
+            }
+        } else {
+            playlistEdits.setPlaylistSaved(playlistId, saved)
+        }
 
     private suspend fun resolvePlaylistEditability(
         playlistId: String,
@@ -2466,17 +2500,43 @@ class YouTubeRepository(
         }
     }
 
-    suspend fun createPlaylist(title: String): Result<String> = playlistEdits.createPlaylist(title)
+    suspend fun createPlaylist(title: String): Result<String> =
+        if (usePluginCatalog()) {
+            runCatching {
+                val created = PluginServicesStore.current?.createPlaylist(title)
+                checkNotNull(created) { "Playlist creation failed" }.id
+            }
+        } else {
+            playlistEdits.createPlaylist(title)
+        }
 
     suspend fun renamePlaylist(
         playlistId: String,
         title: String,
-    ): Result<Unit> = playlistEdits.renamePlaylist(playlistId, title)
+    ): Result<Unit> =
+        if (usePluginCatalog() || playlistId.startsWith("metrofuse:")) {
+            runCatching {
+                check(PluginServicesStore.current?.editPlaylist(playlistId, title = title) == true) { "Playlist rename failed" }
+                PlaylistChanges.notifyChanged(playlistId)
+            }
+        } else {
+            playlistEdits.renamePlaylist(playlistId, title)
+        }
 
     suspend fun setPlaylistDescription(
         playlistId: String,
         description: String,
-    ): Result<Unit> = playlistEdits.setPlaylistDescription(playlistId, description)
+    ): Result<Unit> =
+        if (usePluginCatalog() || playlistId.startsWith("metrofuse:")) {
+            runCatching {
+                check(PluginServicesStore.current?.editPlaylist(playlistId, description = description) == true) {
+                    "Playlist description update failed"
+                }
+                PlaylistChanges.notifyChanged(playlistId)
+            }
+        } else {
+            playlistEdits.setPlaylistDescription(playlistId, description)
+        }
 
     suspend fun setPlaylistThumbnail(
         playlistId: String,
@@ -2486,7 +2546,13 @@ class YouTubeRepository(
     suspend fun removePlaylistThumbnail(playlistId: String): Result<String?> = playlistEdits.removePlaylistThumbnail(playlistId)
 
     suspend fun deletePlaylist(playlistId: String): Result<Unit> =
-        editPlaylistMembership(playlistId) { playlistEdits.deletePlaylist(playlistId) }
+        if (usePluginCatalog() || playlistId.startsWith("metrofuse:")) {
+            runCatching {
+                check(PluginServicesStore.current?.deletePlaylist(playlistId) == true) { "Playlist delete failed" }
+            }
+        } else {
+            editPlaylistMembership(playlistId) { playlistEdits.deletePlaylist(playlistId) }
+        }
 
     suspend fun addPlaylistToPlaylist(
         playlistId: String,
@@ -2502,16 +2568,23 @@ class YouTubeRepository(
         allowDuplicate: Boolean = true,
         notifyChange: Boolean = true,
     ): Result<Unit> =
-        try {
-            playlistEdits.addToPlaylist(playlistId, videoId, allowDuplicate).also {
-                if (it.isFailure && it.exceptionOrNull() !is PlaylistSongAlreadyPresentException) {
-                    playlistMembership.invalidate(innerTube.sessionSnapshot(), playlistId)
-                }
-                if (it.isSuccess && notifyChange) PlaylistChanges.notifyChanged(playlistId)
+        if (usePluginCatalog() || playlistId.startsWith("metrofuse:")) {
+            runCatching {
+                check(PluginServicesStore.current?.addToPlaylist(playlistId, listOf(videoId)) == true) { "Add to playlist failed" }
+                if (notifyChange) PlaylistChanges.notifyChanged(playlistId)
             }
-        } catch (error: CancellationException) {
-            playlistMembership.invalidate(innerTube.sessionSnapshot(), playlistId)
-            throw error
+        } else {
+            try {
+                playlistEdits.addToPlaylist(playlistId, videoId, allowDuplicate).also {
+                    if (it.isFailure && it.exceptionOrNull() !is PlaylistSongAlreadyPresentException) {
+                        playlistMembership.invalidate(innerTube.sessionSnapshot(), playlistId)
+                    }
+                    if (it.isSuccess && notifyChange) PlaylistChanges.notifyChanged(playlistId)
+                }
+            } catch (error: CancellationException) {
+                playlistMembership.invalidate(innerTube.sessionSnapshot(), playlistId)
+                throw error
+            }
         }
 
     suspend fun movePlaylistSong(
@@ -2524,12 +2597,38 @@ class YouTubeRepository(
         playlistId: String,
         setVideoId: String,
         videoId: String,
-    ): Result<Unit> = editPlaylistMembership(playlistId) { playlistEdits.removePlaylistSong(playlistId, setVideoId, videoId) }
+    ): Result<Unit> =
+        if (usePluginCatalog() || playlistId.startsWith("metrofuse:")) {
+            runCatching {
+                val ok =
+                    PluginServicesStore.current?.removeFromPlaylist(
+                        playlistId = playlistId,
+                        trackIds = listOf(videoId),
+                        itemIds = if (setVideoId.isNotBlank()) listOf(setVideoId) else emptyList(),
+                    ) == true
+                check(ok) { "Remove from playlist failed" }
+            }
+        } else {
+            editPlaylistMembership(playlistId) { playlistEdits.removePlaylistSong(playlistId, setVideoId, videoId) }
+        }
 
     suspend fun removePlaylistSongs(
         playlistId: String,
         songs: List<Pair<String, String>>,
-    ): Result<Unit> = editPlaylistMembership(playlistId) { playlistEdits.removePlaylistSongs(playlistId, songs) }
+    ): Result<Unit> =
+        if (usePluginCatalog() || playlistId.startsWith("metrofuse:")) {
+            runCatching {
+                val ok =
+                    PluginServicesStore.current?.removeFromPlaylist(
+                        playlistId = playlistId,
+                        trackIds = songs.map { it.second },
+                        itemIds = songs.map { it.first }.filter(String::isNotBlank),
+                    ) == true
+                check(ok) { "Remove from playlist failed" }
+            }
+        } else {
+            editPlaylistMembership(playlistId) { playlistEdits.removePlaylistSongs(playlistId, songs) }
+        }
 
     private suspend fun editPlaylistMembership(
         playlistId: String,
@@ -2848,19 +2947,29 @@ class YouTubeRepository(
         channelId: String,
         subscribe: Boolean,
     ): Boolean =
-        try {
-            val response =
-                if (subscribe) {
-                    innerTube.subscribeChannel(YouTubeClient.WEB_REMIX, channelId)
-                } else {
-                    innerTube.unsubscribeChannel(YouTubeClient.WEB_REMIX, channelId)
-                }
-            check(response.status.isSuccess()) { "Subscription update failed with HTTP ${response.status.value}" }
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false
+        if (usePluginCatalog() || channelId.startsWith("metrofuse:")) {
+            try {
+                PluginServicesStore.current?.setArtistFollowed(channelId, subscribe) == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            try {
+                val response =
+                    if (subscribe) {
+                        innerTube.subscribeChannel(YouTubeClient.WEB_REMIX, channelId)
+                    } else {
+                        innerTube.unsubscribeChannel(YouTubeClient.WEB_REMIX, channelId)
+                    }
+                check(response.status.isSuccess()) { "Subscription update failed with HTTP ${response.status.value}" }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
         }
 
     suspend fun fetchArtistThumbnail(browseId: String): String? =

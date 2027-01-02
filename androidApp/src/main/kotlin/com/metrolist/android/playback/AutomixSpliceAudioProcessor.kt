@@ -116,7 +116,10 @@ internal class AutomixSpliceAudioProcessor(
         outputRate = SonicAudioProcessor.SAMPLE_RATE_NO_CHANGE
         incomingStream = null
         join = null
+        spliceScratch = ByteArray(0)
     }
+
+    private var spliceScratch = ByteArray(0)
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         // Sonic can buffer frames across the splice. Apply the gain to the exact packet before resampling.
@@ -179,8 +182,13 @@ internal class AutomixSpliceAudioProcessor(
                 active.firstPositionUs = C.TIME_UNSET
                 active.reported.set(false)
             }
-            val pcm = ByteArray(size)
-            inputBuffer.get(pcm)
+            val pcm =
+                if (spliceScratch.size >= size) {
+                    spliceScratch
+                } else {
+                    ByteArray(size).also { spliceScratch = it }
+                }
+            inputBuffer.get(pcm, 0, size)
             val written = active.splicer.apply(start, pcm, normalization.spliceGain)
             if (written > 0) active.writtenUntil = start + written
             replaceOutputBuffer(size).put(pcm, 0, written * 4).flip()

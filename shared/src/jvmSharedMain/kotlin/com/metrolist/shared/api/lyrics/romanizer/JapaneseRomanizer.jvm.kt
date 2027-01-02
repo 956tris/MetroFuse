@@ -67,14 +67,16 @@ internal actual fun romanizeJapanese(text: String): String {
 
 private val tokenizerLock = Any()
 
-@Volatile private var cachedTokenizer: Tokenizer? = null
+@Volatile private var cachedTokenizer: java.lang.ref.SoftReference<Tokenizer>? = null
 
 private fun installedTokenizer(): Tokenizer? =
     try {
-        cachedTokenizer ?: synchronized(tokenizerLock) {
-            cachedTokenizer ?: dictionaryInstaller().installedDirectory()?.let { directory ->
+        cachedTokenizer?.get() ?: synchronized(tokenizerLock) {
+            cachedTokenizer?.get() ?: dictionaryInstaller().installedDirectory()?.let { directory ->
                 try {
-                    InstalledDictionaryBuilder(directory).build().also { cachedTokenizer = it }
+                    InstalledDictionaryBuilder(directory).build().also {
+                        cachedTokenizer = java.lang.ref.SoftReference(it)
+                    }
                 } catch (_: Exception) {
                     null
                 }

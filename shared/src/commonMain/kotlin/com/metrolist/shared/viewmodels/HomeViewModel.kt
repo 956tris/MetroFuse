@@ -86,6 +86,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -238,7 +239,8 @@ class HomeViewModel(
                 .albumsLikedByCreateDateAsc()
                 .map { albums ->
                     albums.mapTo(mutableSetOf()) { it.album.id }
-                }.distinctUntilChanged(),
+                }.distinctUntilChanged()
+                .onStart { emit(emptySet()) },
             snapshotFlow { Settings.shared.hiddenHomeItemsJson }.map { HomeContentFilter(HiddenHomeItems.all()) },
         ) { state, savedAlbumIds, homeFilter ->
             state
@@ -869,19 +871,33 @@ class HomeViewModel(
                 LibraryHomeSnapshot(songs, events, savedPlaylists, albums)
             }
         scope.launch(Dispatchers.Default) {
-            val updates =
-                combine(libraryHomeRefresh, BlockedContent.version, PluginServicesStore.homePages) { refresh, _, pages ->
-                    refresh to
-                        pages
-                }
-            combine(
-                library,
-                musicFrontendOwnerChanges(),
-                database.speedDialDao().getAll(),
-                updates,
-            ) { snapshot, owner, pins, update ->
-                LibraryHomeRequest(snapshot, owner, pins, update.first, update.second[owner])
-            }.conflate()
+            musicFrontendOwnerChanges()
+                .flatMapLatest { owner ->
+                    if (owner.isNotEmpty()) {
+                        combine(
+                            libraryHomeRefresh,
+                            BlockedContent.version,
+                            PluginServicesStore.homePages.map { it[owner] }.distinctUntilChanged(),
+                        ) { refresh, _, page ->
+                            LibraryHomeRequest(
+                                snapshot = LibraryHomeSnapshot(emptyList(), emptyList(), emptyList(), emptyList()),
+                                owner = owner,
+                                pins = emptyList(),
+                                refresh = refresh,
+                                page = page,
+                            )
+                        }
+                    } else {
+                        combine(
+                            library,
+                            database.speedDialDao().getAll(),
+                            libraryHomeRefresh,
+                            BlockedContent.version,
+                        ) { snapshot, pins, refresh, _ ->
+                            LibraryHomeRequest(snapshot, owner, pins, refresh, null)
+                        }
+                    }
+                }.conflate()
                 .collectLatest { request ->
                 try {
                     val state = buildLibraryHome(request).withoutBlockedContent()

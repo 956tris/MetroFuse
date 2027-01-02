@@ -29,7 +29,16 @@ data class CatalogAlbum(val id: String, val title: String, val artist: String, v
 data class CatalogArtist(val id: String, val name: String, val artwork: String = "", val tracks: List<Track> = emptyList(), val albums: List<CatalogAlbum> = emptyList())
 
 @Serializable
-data class CatalogPlaylist(val id: String, val title: String, val author: String, val artwork: String = "", val tracks: List<Track> = emptyList())
+data class CatalogPlaylist(
+    val id: String,
+    val title: String,
+    val author: String,
+    val artwork: String = "",
+    val tracks: List<Track> = emptyList(),
+    val editable: Boolean = false,
+    val description: String = "",
+    val trackCount: Int? = null,
+)
 
 @Serializable
 data class SearchResult(

@@ -34,8 +34,8 @@ actual fun getDatabaseBuilder(context: Any?): RoomDatabase.Builder<MusicDatabase
                 override suspend fun onOpen(connection: SQLiteConnection) {
                     connection.execSQL("PRAGMA synchronous = NORMAL")
                     connection.execSQL("PRAGMA temp_store = MEMORY")
-                    connection.execSQL("PRAGMA cache_size = -8000")
-                    connection.execSQL("PRAGMA mmap_size = 33554432")
+                    connection.execSQL("PRAGMA cache_size = -2000")
+                    connection.execSQL("PRAGMA mmap_size = 8388608")
                 }
             },
         ).addMigrations(

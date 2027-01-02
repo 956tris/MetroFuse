@@ -102,8 +102,8 @@ internal suspend fun MusicDatabase.toggleAlbumLiked(
         val existing = dao().album(album.id).first()?.album
         val liked = existing?.bookmarkedAt == null
         var playlistId = album.playlistId?.takeIf { it.isNotBlank() } ?: existing?.playlistId?.takeIf { it.isNotBlank() }
-        if (repository.canManagePlaylists()) {
-            if (playlistId == null) {
+        if (repository.canSaveAlbums()) {
+            if (playlistId == null && !album.id.startsWith("metrofuse:")) {
                 playlistId =
                     repository
                         .getAlbum(album.id, loadAllPages = false)
@@ -111,7 +111,7 @@ internal suspend fun MusicDatabase.toggleAlbumLiked(
                         ?.playlistId
                         ?.takeIf { it.isNotBlank() }
             }
-            repository.setPlaylistSaved(checkNotNull(playlistId), liked).getOrThrow()
+            repository.setAlbumSaved(album.id, playlistId, liked).getOrThrow()
         }
         LibraryBookmarkMutations.withLock {
             withDatabaseTransaction {

@@ -9,6 +9,7 @@ import android.app.Activity
 import android.app.Application
 import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -536,6 +537,14 @@ class App :
                 }
             }
         ContextCompat.registerReceiver(applicationContext, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            com.metrolist.shared.ui.player.clearFullscreenBleedCache()
+            com.metrolist.shared.ui.components.clearLiquidArtCache()
+        }
     }
 
     override fun newImageLoader(context: Context): ImageLoader = createAppImageLoader(context)

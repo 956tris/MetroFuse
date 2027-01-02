@@ -78,7 +78,7 @@ internal fun MobilePlaylistActions(
 ) {
     if (workflow.song == null && !workflow.creating && workflow.duplicate == null) return
     val userPlaylists by database.dao().editablePlaylistsByCreateDateAsc().collectAsState(initial = null)
-    val signedIn = AuthManager().isLoggedIn
+    val signedIn = AuthManager().isLoggedIn || GlobalYouTubeRepository.instance.canManagePlaylists()
     val hiddenVersion by HiddenLibraryItems.version.collectAsState()
     val editablePlaylists =
         remember(userPlaylists, signedIn, hiddenVersion, Settings.shared.hiddenLibraryPlaylistsJson) {
