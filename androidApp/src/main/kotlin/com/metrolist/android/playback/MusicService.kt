@@ -2696,9 +2696,9 @@ class MusicService :
             }.distinctUntilChanged().collect { if (it != null) savePlaybackState() }
         }
         serviceScope.launch {
-            player.isPlaying.distinctUntilChanged().collectLatest { playing ->
+            player.isPlaying.collectLatest { playing ->
                 if (!playing) {
-                    player.currentPosition.distinctUntilChanged().collect { savePlaybackState() }
+                    player.currentPosition.collect { savePlaybackState() }
                 }
             }
         }
