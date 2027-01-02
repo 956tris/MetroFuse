@@ -99,6 +99,13 @@ internal class AndroidQueueCoordinator(
     var recommendationBootstrapJob: Job? = null
         private set
     private var autoLoadMoreJob: Job? = null
+
+    /** The playlist this queue started from when it was played in the playlist's own order; see [isMixingTransition]. */
+    var mixingOrigin: String?
+        get() = player.mixingOrigin
+        private set(value) {
+            player.mixingOrigin = value
+        }
     private val _playlistPage = MutableStateFlow<PlaylistPage?>(null)
     val playlistPageState = _playlistPage.asStateFlow()
     var playlistPage: PlaylistPage?
@@ -160,6 +167,7 @@ internal class AndroidQueueCoordinator(
             radioQueueContinuation = radioQueueContinuation,
             radioQueuePlaylistId = radioQueuePlaylistId,
             radioQueueParams = radioQueueParams,
+            mixingOrigin = mixingOrigin?.takeUnless { persistedQueue.isShuffled },
         )
     }
 
@@ -184,6 +192,8 @@ internal class AndroidQueueCoordinator(
                 finite = state.radioQueueFinite ?: !restoredMix,
                 sessionId = state.queueSessionId,
             )
+            // Restoring without remembered shuffle can retain a shuffled prefix in the new order.
+            mixingOrigin = state.mixingOrigin?.takeUnless { state.queueSnapshot?.isShuffled ?: state.shuffleModeEnabled }
             val restoredPosition = state.currentPosition
             pendingRestorePositionMs = restoredPosition.takeIf { it > 0L }
             restoredSongId = restoredSongs.getOrNull(restoredQueue.currentIndex)?.id
@@ -244,6 +254,7 @@ internal class AndroidQueueCoordinator(
         playlistPageJob?.cancel()
         playlistPageJob = null
         playlistPage = null
+        mixingOrigin = null
         autoLoadMoreJob?.cancel()
         autoLoadMoreJob = null
         lastAutoLoadedSongId = null
@@ -310,6 +321,9 @@ internal class AndroidQueueCoordinator(
         startPositionMs: Long = 0L,
         startPlaying: Boolean = true,
         startVideo: Boolean = false,
+        radioQueue: Boolean = false,
+        castAutoplay: Boolean? = null,
+        mixingOrigin: String? = null,
     ) {
         val (playableSongs, adjustedStartIndex) =
             filteredQueueSelection(songs, startIndex, BlockedContent.snapshot()::isBlocked) ?: return
@@ -337,6 +351,7 @@ internal class AndroidQueueCoordinator(
         }
         replaceQueueSession(playableSongs, adjustedStartIndex, queueTitle, finite ?: true, playlistPage) {
             if (startVideo && !fromRemote) onVideoSelected(playableSongs[adjustedStartIndex])
+            this.mixingOrigin = mixingOrigin
             player.setQueue(
                 songs = playableSongs,
                 startIndex = adjustedStartIndex,

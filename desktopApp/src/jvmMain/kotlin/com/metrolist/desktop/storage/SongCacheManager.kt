@@ -20,6 +20,7 @@ import com.metrolist.shared.network.HttpFailureLog
 import com.metrolist.shared.network.sharedHttpEngine
 import com.metrolist.shared.network.sharedHttpTransportHandlesFailures
 import com.metrolist.shared.playback.PlaybackPreCache
+import com.metrolist.shared.playback.automix.AutomixCache
 import com.metrolist.shared.playback.canReuseCachedAudio
 import com.metrolist.shared.playback.downloadSabrAudio
 import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
@@ -51,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -326,7 +328,14 @@ object SongCacheManager {
         return entry.toPlaybackResource(storedAudioReportingSong(song, database))
     }
 
-    fun getCacheSizeBytes(): Long = _cacheSizeBytes.value
+    private val mixCacheRoot by lazy { File(XdgUtils.getXdgCacheHome(), "metrolist") }
+
+    internal val mixLocalAudio get() =
+        combine(cachedSongIds, DownloadManager.downloadedFiles) { cached, downloads ->
+            cached + downloads.map { it.songId }
+        }
+
+    fun getCacheSizeBytes(): Long = _cacheSizeBytes.value + AutomixCache.size(mixCacheRoot)
 
     fun getCacheSizeMB(): Long = getCacheSizeBytes() / (1024 * 1024)
 
@@ -691,6 +700,7 @@ object SongCacheManager {
     }
 
     fun clearCache() {
+        AutomixCache.clear(mixCacheRoot)
         synchronized(indexLock) {
             DirectPlaybackCache.clear(playbackCaptureDirectory())
             jobs.values.forEach { it.cancel() }

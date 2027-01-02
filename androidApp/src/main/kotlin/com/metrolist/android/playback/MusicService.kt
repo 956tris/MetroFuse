@@ -112,9 +112,17 @@ import com.metrolist.shared.playback.QueuePlaybackRequest
 import com.metrolist.shared.playback.SleepTimerController
 import com.metrolist.shared.playback.TokenlessStreamRenewal
 import com.metrolist.shared.playback.asManuallyAddedQueueItem
+import com.metrolist.shared.playback.automix.Automix
+import com.metrolist.shared.playback.automix.MixPreviewSource
 import com.metrolist.shared.playback.enqueueOrStartQueue
 import com.metrolist.shared.playback.findPlaybackHttpStatusCode
 import com.metrolist.shared.playback.observePlaybackCheckpoints
+import com.metrolist.shared.playback.fromPlaylist
+import com.metrolist.shared.playback.isMediaTransportFailure
+import com.metrolist.shared.playback.mixingPair
+import com.metrolist.shared.playback.normalizationGain
+import com.metrolist.shared.playback.playbackAudioQuality
+import com.metrolist.shared.playback.playbackNormalizationGain
 import com.metrolist.shared.playback.shouldSkipAfterPlaybackFailure
 import com.metrolist.shared.playback.sponsorblock.observeSponsorBlockSkipping
 import com.metrolist.innertubex.extraction.AudioQuality
@@ -159,6 +167,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -462,7 +473,14 @@ class MusicService :
                 audioCacheManager = audioCacheManager,
                 musicVideoResolver = musicVideoResolver,
                 queue = queueCoordinator,
-                fetchPlaybackResource = { song, wantVideo -> fetchPlaybackResource(song, wantVideo).resource },
+                isCasting = { castManager.state.value.status != CastConnectionStatus.DISCONNECTED },
+                mixingPair = { playlistId, from, to ->
+                    mixingAnalysis.enqueueAndAwait(playlistId, listOf(from, to))
+                    database.dao().mixingPair(playlistId, from.id, to.id)
+                },
+                fetchPlaybackResource = { song, wantVideo, _ ->
+                    fetchPlaybackResource(song, wantVideo).resource
+                },
                 episodeResumePosition = { song, duration ->
                     withContext(Dispatchers.IO) { PodcastLibrary.resumePosition(database, song, durationMs = duration) }
                 },
@@ -2589,8 +2607,9 @@ class MusicService :
                 .collect { position -> if (position != null) savePlaybackState() }
         }
         serviceScope.launch {
-            combine(player.queueSnapshots, repeatMode) { queue, repeat -> queue to repeat }
-                .distinctUntilChanged()
+            combine(player.queueSnapshots, repeatMode, snapshotFlow { player.mixingOrigin }) { queue, repeat, origin ->
+                Triple(queue, repeat, origin)
+            }.distinctUntilChanged()
                 .collect { savePlaybackState() }
         }
         serviceScope.launch {
@@ -2731,6 +2750,8 @@ class MusicService :
         startPositionMs: Long = 0L,
         startPlaying: Boolean = true,
         startVideo: Boolean = false,
+        castAutoplay: Boolean? = null,
+        mixingOrigin: String? = null,
     ) {
         playbackBenchmark.cancel()
         queueCoordinator.playQueue(
@@ -2745,6 +2766,8 @@ class MusicService :
             startPositionMs,
             startPlaying,
             startVideo,
+            castAutoplay = castAutoplay,
+            mixingOrigin = mixingOrigin,
         )
     }
 
@@ -2803,6 +2826,35 @@ class MusicService :
         isPlaybackLoading: Boolean = false,
         block: suspend () -> T,
     ): T = queueCoordinator.withQueueLoading(isPlaybackLoading, block)
+
+    /** Background BeatWeave analysis (BPM, key, beats) of the songs in mixed playlists. */
+    val mixingAnalysis by lazy {
+        Automix.analysisQueue(serviceScope, database.dao(), player.queueState) { song, urgent ->
+            audioCacheManager.automixSourceFile(song, urgent = urgent)
+        }
+    }
+
+    /** A complete local copy of [song] with its loudness gain, for the transition editor's live preview. */
+    suspend fun mixPreviewSource(song: SongItem): MixPreviewSource? {
+        val resource = fetchPlaybackResource(song, wantVideo = false).resource
+        // Analysis may have kept verified audio even when the regular player has no offline source.
+        val file = audioCacheManager.automixSourceFile(song, resource, urgent = true, localOnly = resource == null) ?: return null
+        if (resource != null) return MixPreviewSource(file.path, resource.normalizationGain())
+        return withContext(Dispatchers.IO) {
+            val stored = database.dao().format(song.id).first()
+            val bytes = file.length()
+            if (bytes == 0L) return@withContext null
+            val format = stored?.takeIf { it.contentLength == bytes }
+            val gain =
+                playbackNormalizationGain(
+                    loudnessDb = format?.loudnessDb,
+                    enabled = Settings.shared.audioNormalization,
+                    level = Settings.shared.loudnessLevel,
+                    perceptualLoudnessDb = format?.perceptualLoudnessDb,
+                )
+            MixPreviewSource(file.path, gain)
+        }
+    }
 
     private suspend fun fetchPlaybackResource(
         song: SongItem,
@@ -3049,6 +3101,7 @@ class MusicService :
                         player.latestQueuePlaybackRequestId == queueRequestId &&
                         player.currentSong.value?.id == song.id &&
                         !transitions.isCrossfading &&
+                        !transitions.isAutomixArmed &&
                         !castManager.state.value.isConnected &&
                         !AndroidDeviceConnect.manager.remote.isFollowing
                 }

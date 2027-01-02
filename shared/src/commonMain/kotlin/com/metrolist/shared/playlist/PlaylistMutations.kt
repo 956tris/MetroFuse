@@ -10,11 +10,14 @@ import com.metrolist.shared.db.withDatabaseTransaction
 import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.canEdit
+import com.metrolist.shared.playback.mixingPlaylistKey
 import com.metrolist.shared.playlist.LibraryDeletionTracker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import com.metrolist.shared.settings.MixedPlaylists
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -444,6 +447,7 @@ suspend fun deleteStoredPlaylist(
         if (remoteId != null && canManageRemote) {
             repository.deletePlaylist(remoteId).getOrThrow()
         }
+        val mixId = entity?.browseId ?: entity?.id ?: id
         database.withDatabaseTransaction {
             if (remoteId != null && canManageRemote) {
                 LibraryDeletionTracker.trackDeletedPlaylist(id)
@@ -459,6 +463,12 @@ suspend fun deleteStoredPlaylist(
             database.dao().deletePlaylistById(normalizedId)
             database.dao().deletePlaylistById(id)
             database.dao().deletePlaylistById("VL$normalizedId")
+            // A successful remote removal can also mean an unlike or a missing playlist.
+            if (remoteId == null) database.dao().deleteMixingTransitions(mixingPlaylistKey(mixId))
+        }
+        if (MixedPlaylists.isMixed(mixId)) {
+            // Serialize the read-modify-write with playlist menu toggles after deletion commits.
+            withContext(NonCancellable + Dispatchers.Main.immediate) { MixedPlaylists.setMixed(mixId, false) }
         }
     }
 

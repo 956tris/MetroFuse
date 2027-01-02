@@ -29,6 +29,7 @@ import com.metrolist.shared.db.entities.HistorySnapshot
 import com.metrolist.shared.db.entities.HistoryStatExclusion
 import com.metrolist.shared.db.entities.ImportTrackMatch
 import com.metrolist.shared.db.entities.LyricsEntity
+import com.metrolist.shared.db.entities.MixingTransitionEntity
 import com.metrolist.shared.db.entities.PlayCountEntity
 import com.metrolist.shared.db.entities.PlaylistEntity
 import com.metrolist.shared.db.entities.PlaylistSongMap
@@ -39,6 +40,7 @@ import com.metrolist.shared.db.entities.RelatedSongMap
 import com.metrolist.shared.db.entities.SearchHistory
 import com.metrolist.shared.db.entities.SetVideoIdEntity
 import com.metrolist.shared.db.entities.SongAlbumMap
+import com.metrolist.shared.db.entities.SongAnalysisEntity
 import com.metrolist.shared.db.entities.SongArtistMap
 import com.metrolist.shared.db.entities.SongEntity
 import com.metrolist.shared.db.entities.SortedSongAlbumMap
@@ -46,7 +48,13 @@ import com.metrolist.shared.db.entities.SortedSongArtistMap
 import com.metrolist.shared.db.entities.SpeedDialItem
 import com.metrolist.shared.scrobble.PendingScrobble
 
-const val DATABASE_VERSION = 66
+const val DATABASE_VERSION = 67
+
+internal val MIGRATION_66_67_SQL =
+    listOf(
+        "CREATE TABLE IF NOT EXISTS `song_analysis` (`songId` TEXT NOT NULL, `bpm` REAL, `tempoConfidence` REAL NOT NULL, `keyName` TEXT, `keyConfidence` REAL NOT NULL, `beatsJson` TEXT NOT NULL, `downbeatsJson` TEXT NOT NULL, `detectorId` TEXT NOT NULL, `analyzedAt` INTEGER NOT NULL, `waveform` BLOB, PRIMARY KEY(`songId`))",
+        "CREATE TABLE IF NOT EXISTS `mixing_transition` (`playlistId` TEXT NOT NULL, `fromSongId` TEXT NOT NULL, `toSongId` TEXT NOT NULL, `outgoingStartMs` INTEGER NOT NULL, `incomingStartMs` INTEGER NOT NULL, `bars` INTEGER NOT NULL, `presetId` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `beatMatch` INTEGER NOT NULL DEFAULT 1, `volumeStyle` INTEGER, `eqStyle` INTEGER, `filterStyle` INTEGER, `fxStyle` INTEGER, `customCurves` TEXT, PRIMARY KEY(`playlistId`, `fromSongId`, `toSongId`))",
+    )
 
 internal val MIGRATION_64_65_SQL =
     listOf(
@@ -259,6 +267,8 @@ internal val MIGRATION_53_54_SQL =
         OfflineKey::class,
         OfflineText::class,
         PendingScrobble::class,
+        SongAnalysisEntity::class,
+        MixingTransitionEntity::class,
     ],
     views = [
         SortedSongArtistMap::class,

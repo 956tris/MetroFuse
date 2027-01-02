@@ -239,3 +239,10 @@ private fun normalizeLegacySpeedDial(connection: SQLiteConnection) {
         }
     if (!hasIndex) connection.execSQL("ALTER TABLE speed_dial ADD COLUMN `index` INTEGER NOT NULL DEFAULT 0")
 }
+
+val MIGRATION_66_67 =
+    object : Migration(66, 67) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            MIGRATION_66_67_SQL.forEach { connection.execSQL(it) }
+        }
+    }

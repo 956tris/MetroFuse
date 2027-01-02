@@ -12,4 +12,5 @@ data class PersistedPlaybackState(
     val positionMs: Long = 0L,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val revision: String? = null,
+    val mixingOrigin: String? = null,
 )

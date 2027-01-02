@@ -56,6 +56,7 @@ data class SongItem(
     val playbackPositionMs: Long? = null,
     val playbackProgressPercent: Int? = null,
     override val isUnavailable: Boolean = false,
+    @kotlinx.serialization.Transient val queuePlaylistId: String? = null,
 ) : YTItem()
 
 val SongItem.artworkExplicitness: Boolean?

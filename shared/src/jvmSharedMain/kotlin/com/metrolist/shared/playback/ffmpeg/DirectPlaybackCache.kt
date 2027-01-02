@@ -107,6 +107,9 @@ object DirectPlaybackCache {
         httpClient: OkHttpClient = directMediaHttpClient,
     ): Boolean = find(resource)?.awaitCompletion(resource, httpClient) == true
 
+    @Synchronized
+    fun hasComplete(resource: PlaybackResource): Boolean = find(resource)?.isComplete == true
+
     suspend fun copyComplete(
         resource: PlaybackResource,
         destination: File,

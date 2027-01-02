@@ -48,10 +48,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.metrolist.desktop.state.app.AppState
+import com.metrolist.desktop.state.app.UiState
 import com.metrolist.desktop.state.content.ArtistState
 import com.metrolist.desktop.state.content.HomeState
 import com.metrolist.desktop.state.content.LibraryState
 import com.metrolist.desktop.state.content.PlaylistAlbumState
+import com.metrolist.desktop.state.playback.MixingAnalysis
 import com.metrolist.desktop.state.playback.PlayerState
 import com.metrolist.desktop.storage.DownloadManager
 import com.metrolist.desktop.storage.DownloadState
@@ -98,16 +100,22 @@ import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.canEdit
 import com.metrolist.shared.model.filterForPlaylistSearch
+import com.metrolist.shared.model.indexOfPlaylistOccurrence
 import com.metrolist.shared.model.playlistOccurrenceKey
 import com.metrolist.shared.model.sortedForPlaylist
+import com.metrolist.shared.playback.automix.Automix
+import com.metrolist.shared.playback.fromPlaylist
+import com.metrolist.shared.playback.mixingQueueOrigin
 import com.metrolist.shared.playlist.PlaylistPartiallyUpdatedException
 import com.metrolist.shared.settings.HiddenLibraryItems
+import com.metrolist.shared.settings.MixedPlaylists
 import com.metrolist.shared.settings.SavedPlaylistSongSorting
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.SongMetadataState
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.CollectionHeaderNavigation
 import com.metrolist.shared.ui.components.LoadingScreen
+import com.metrolist.shared.ui.components.PlayerMenuAction
 import com.metrolist.shared.ui.components.PlaylistOrderControls
 import com.metrolist.shared.ui.components.PlaylistOrderControlsText
 import com.metrolist.shared.ui.components.PopupContent
@@ -117,7 +125,9 @@ import com.metrolist.shared.ui.components.images.AsyncImage
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.menu.contextMenuAnchor
 import com.metrolist.shared.ui.menu.cursorContextMenu
+import com.metrolist.shared.ui.menu.mixingMenuActions
 import com.metrolist.shared.ui.menu.rememberCursorContextMenuState
+import com.metrolist.shared.ui.mixing.TransitionEditorTarget
 import com.metrolist.shared.ui.navigation.LocalNavigator
 import com.metrolist.shared.ui.navigation.navigationPopupSource
 import com.metrolist.shared.ui.screens.PlaylistContent
@@ -169,6 +179,26 @@ fun PlaylistScreen(colorScheme: ColorScheme) {
             val ordered = if (reorderMode || PlaylistAlbumState.playlistHasMore) songs else songs.sortedForPlaylist(sortMode, sortDirection)
             ordered.filterForPlaylistSearch(searchQuery)
         }
+
+    val mixingOrigin =
+        playlistInfo?.id?.let {
+            mixingQueueOrigin(
+                it,
+                sortMode,
+                sortDirection,
+                searchQuery.isNotBlank(),
+                shuffled = false,
+                matchesPlaylistOrder = remember(displayedSongs, songs) { displayedSongs == songs },
+            )
+        }
+    val mixedPlaylistId = playlistInfo?.id?.takeIf { Automix.isSupported && MixedPlaylists.isMixed(it) }
+    if (mixedPlaylistId != null) {
+        LaunchedEffect(mixedPlaylistId, songs) { MixingAnalysis.enqueue(mixedPlaylistId, songs) }
+    }
+    // Switching chips while the editor has unsaved edits replaces it without asking.
+    DisposableEffect(mixedPlaylistId) {
+        onDispose { UiState.transitionGuard.request { UiState.transitionEditor = null } }
+    }
 
     val occurrenceKeys =
         remember(songs) {
@@ -362,6 +392,27 @@ fun PlaylistScreen(colorScheme: ColorScheme) {
     }
     val navigator = LocalNavigator.current
 
+    // The list on screen can still miss pages, so the order counts only once the whole playlist is there.
+    fun completeOrigin(
+        tracks: List<SongItem>,
+        searchActive: Boolean,
+    ) = playlistInfo?.id?.let {
+        mixingQueueOrigin(
+            it,
+            sortMode,
+            sortDirection,
+            searchActive,
+            shuffled = false,
+            matchesPlaylistOrder = tracks == PlaylistAlbumState.playlistData.playlistSongs(),
+        )
+    }
+
+    fun playAll(tracks: List<SongItem>) {
+        val origin = completeOrigin(tracks, searchActive = searchQuery.isNotBlank())
+        val queue = tracks.fromPlaylist(playlistInfo?.id)
+        queue.firstOrNull { !it.isUnavailable }?.let { PlayerState.playTrack(it, queue, mixingOrigin = origin) }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -419,8 +470,8 @@ fun PlaylistScreen(colorScheme: ColorScheme) {
             text = playlistContentText(),
             onPlayAll = {
                 PlaylistAlbumState.withCompletePlaylist { all ->
-                    val queue = all.sortedForPlaylist(sortMode, sortDirection).filterForPlaylistSearch(searchQuery)
-                    queue.firstOrNull { !it.isUnavailable }?.let { PlayerState.playTrack(it, queue) }
+                    val ordered = if (reorderMode) all else all.sortedForPlaylist(sortMode, sortDirection)
+                    playAll(ordered.filterForPlaylistSearch(searchQuery))
                 }
             },
             onShuffle = {
@@ -442,10 +493,28 @@ fun PlaylistScreen(colorScheme: ColorScheme) {
                     selection.toggle(occurrenceKey(song))
                 } else {
                     PlaylistAlbumState.withCompletePlaylist { all ->
-                        PlayerState.playTrack(song, if (reorderMode) all else all.sortedForPlaylist(sortMode, sortDirection))
+                        val ordered = if (reorderMode) all else all.sortedForPlaylist(sortMode, sortDirection)
+                        val target = ordered.indexOfPlaylistOccurrence(song)
+                        if (target >= 0) {
+                            val queue = ordered.fromPlaylist(playlistInfo?.id)
+                            // A click in a filtered list plays the unfiltered one, so the search box doesn't count here.
+                            val origin = completeOrigin(ordered, searchActive = false)
+                            PlayerState.playTrack(queue[target], queue, startIndex = target, mixingOrigin = origin)
+                        }
                     }
                 }
             },
+            onEditTransition =
+                mixingOrigin?.takeIf { !selection.active }?.let { origin ->
+                    { from, to ->
+                        val target = TransitionEditorTarget(origin, from, to)
+                        if (target != UiState.transitionEditor) {
+                            UiState.transitionGuard.request {
+                                UiState.transitionEditor = target
+                            }
+                        }
+                    }
+                },
             onTrackLongClick = { song ->
                 if (!reorderMode) selection.begin(occurrenceKey(song))
             },
@@ -586,18 +655,33 @@ fun PlaylistScreen(colorScheme: ColorScheme) {
                 isFavorite = PlaylistAlbumState.isPlaylistBookmarked,
                 onFavorite = PlaylistAlbumState::toggleSelectedPlaylistBookmark.takeUnless { isLocal || isEditable || playlist.id == "LM" },
                 songs = songs.takeUnless { PlaylistAlbumState.playlistHasMore }.orEmpty(),
-                expanded = playlistActionsMenu.expanded,
-                offset = playlistActionsMenu.offset,
-                onRename =
-                    if (isEditable) {
+                onPlay =
+                    if (mixingOrigin != null && !selection.active) {
                         {
-                            editName = playlist.title
-                            editDescription = playlist.description.orEmpty()
-                            showRenameDialog = true
+                            PlaylistAlbumState.withCompletePlaylist { all ->
+                                val ordered = if (reorderMode) all else all.sortedForPlaylist(sortMode, sortDirection)
+                                playAll(ordered)
+                            }
                         }
                     } else {
                         null
                     },
+                expanded = playlistActionsMenu.expanded,
+                offset = playlistActionsMenu.offset,
+                onRename = if (isEditable) ::openDesktopEdit else null,
+                additionalActions =
+                    mixingMenuActions(playlist.id) +
+                        if (!isEditable) {
+                            listOf(
+                                PlayerMenuAction(
+                                    icon = MetrolistIcons.Outlined.Edit,
+                                    title = editCoverLabel,
+                                    onClick = { openDesktopEdit() },
+                                ),
+                            )
+                        } else {
+                            emptyList()
+                        },
                 onDelete =
                     if ((isEditable && isLocal) || canRemoveFromLibrary) {
                         {

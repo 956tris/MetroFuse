@@ -67,6 +67,7 @@ class DesktopCrossfadeProgressTest {
                     player,
                     queue,
                     video,
+                    mixingOriginFor = { null },
                     fetch = { song ->
                         fetched += song.id
                         if (song.id == incoming.id) {
@@ -152,6 +153,7 @@ class DesktopCrossfadeProgressTest {
                     player,
                     queue,
                     video,
+                    mixingOriginFor = { null },
                     fetch = {
                         fetches++
                         completedFetches.send(Unit)

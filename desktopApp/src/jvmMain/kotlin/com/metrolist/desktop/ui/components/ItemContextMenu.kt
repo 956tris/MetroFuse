@@ -420,6 +420,7 @@ fun PlaylistContextMenu(
     pinnedId: String? = null,
     fallbackIcon: ImageVector? = null,
     additionalActions: List<PlayerMenuAction> = emptyList(),
+    onPlay: (() -> Unit)? = null,
 ) {
     val playlist = localizedBuiltinPlaylist(playlist)
     var showExportDialog by remember(playlist.id) { mutableStateOf(false) }
@@ -491,7 +492,7 @@ fun PlaylistContextMenu(
             fallbackIcon = fallbackIcon,
             downloadState = downloadState,
             downloadProgress = downloadProgress,
-            onPlay = playbackActions::play,
+            onPlay = onPlay ?: playbackActions::play,
             onShuffle = playbackActions::shuffle,
             onShare =
                 if (isLocal) {

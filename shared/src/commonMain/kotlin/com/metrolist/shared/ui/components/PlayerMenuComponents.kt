@@ -30,6 +30,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.metrolist.shared.ui.navigation.navigationPopupSource
@@ -75,7 +80,15 @@ fun PlayerMenuActionGroup(
                         .animateContentSize()
                         .alpha(if (action.enabled) 1f else 0.6f)
                         .tvFocusHighlight(shape)
-                        .navigationPopupSource(shape),
+                        .navigationPopupSource(shape)
+                        .then(
+                            action.selected?.let {
+                                Modifier.semantics {
+                                    role = Role.Switch
+                                    toggleableState = ToggleableState(it)
+                                }
+                            } ?: Modifier,
+                        ),
                 shape = shape,
                 colors =
                     CardDefaults.cardColors(
@@ -109,6 +122,10 @@ fun PlayerMenuActionGroup(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+                    action.selected?.let { selected ->
+                        Spacer(Modifier.width(16.dp))
+                        ExpressiveSwitch(checked = selected, onCheckedChange = null, enabled = action.enabled)
                     }
                 }
             }

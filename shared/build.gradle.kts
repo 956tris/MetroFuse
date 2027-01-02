@@ -516,6 +516,15 @@ kotlin {
                     api(project(":engine"))
                     implementation(libs.ktor.client.logging)
                     implementation(libs.ktor.client.cio)
+                    implementation(libs.beatweave.analysis)
+                    // Metrolist runs its own model, so BeatWeave's ONNX Runtime and its 28 MB of natives stay out.
+                    implementation(
+                        libs.beatweave.learned.beats
+                            .get()
+                            .toString(),
+                    ) {
+                        exclude(group = "com.microsoft.onnxruntime")
+                    }
                     implementation(libs.okhttp)
                 }
             }
@@ -538,6 +547,8 @@ kotlin {
                 implementation(libs.media3.exoplayer)
                 implementation(libs.media3.common)
                 implementation(libs.media3.datasource)
+                implementation(libs.media3.okhttp)
+                implementation(project(":opusDecoder"))
             }
         }
         getByName("desktopMain") {
@@ -1138,6 +1149,8 @@ tasks.register("verifyDesktopJarIntegrity") {
     dependsOn(desktopJar)
     inputs.file(desktopJar.flatMap { it.archiveFile })
     inputs.dir(desktopClasses)
+    val licenseRoot = layout.projectDirectory.dir("src/commonMain/composeResources/files/licenses").asFile
+    inputs.dir(licenseRoot)
 
     doLast {
         val jarFile = inputs.files.files.single { it.isFile && it.extension == "jar" }
@@ -1155,6 +1168,22 @@ tasks.register("verifyDesktopJarIntegrity") {
         ZipFile(jarFile).use { archive ->
             val entries = archive.entries().asSequence().toList()
             val entryNames = entries.mapTo(mutableSetOf()) { it.name }
+            val licenseNames = listOf("beatweave")
+            for (name in licenseNames) {
+                val directory = licenseRoot.resolve(name)
+                val notice = directory.resolve("NOTICE.md").readText()
+                val referencedLicenses = Regex("`(licenses/[^`]+)`").findAll(notice).map { it.groupValues[1] }.toList() + "LICENSE"
+                check(referencedLicenses.all { directory.resolve(it).isFile }) { "$name NOTICE references missing license files" }
+            }
+            val resourcePrefix = "composeResources/com.metrolist.shared.generated.resources/files/licenses/"
+            val missingLicenses =
+                licenseNames
+                    .flatMap { licenseRoot.resolve(it).walkTopDown() }
+                    .filter { it.isFile }
+                    .map { it.relativeTo(licenseRoot).invariantSeparatorsPath }
+                    .filter { "$resourcePrefix$it" !in entryNames }
+                    .toList()
+            check(missingLicenses.isEmpty()) { "Shared desktop JAR is missing license resources: $missingLicenses" }
             val missingClasses = compiledClasses - entryNames
             if (missingClasses.isNotEmpty()) {
                 throw GradleException(

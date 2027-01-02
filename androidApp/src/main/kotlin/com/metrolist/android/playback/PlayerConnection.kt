@@ -10,7 +10,6 @@ import android.widget.Toast
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.media3.common.Format
 import androidx.media3.common.Player
-import com.metrolist.android.R
 import com.metrolist.android.deviceconnect.AndroidDeviceConnect
 import com.metrolist.android.deviceconnect.toDeviceConnectRepeatMode
 import com.metrolist.android.listentogether.AndroidListenTogetherManager
@@ -36,6 +35,9 @@ import com.metrolist.shared.playback.PlayerSession
 import com.metrolist.shared.playback.QUEUE_SOURCE_ADDED_MANUALLY
 import com.metrolist.shared.playback.QueueRemoval
 import com.metrolist.shared.playback.SleepTimerState
+import com.metrolist.shared.playback.automix.MixPreviewSource
+import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
+import com.metrolist.shared.playback.fromPlaylist
 import com.metrolist.shared.playback.isRecommendationGeneratedQueueSource
 import com.metrolist.shared.playback.isRecommendedQueueSource
 import com.metrolist.shared.playback.shouldPlayAfterSongChange
@@ -48,8 +50,13 @@ import com.metrolist.shared.youtube.playback.PlaybackResource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -57,14 +64,20 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.getString
 import timber.log.Timber
 
@@ -758,14 +771,14 @@ class PlayerConnection(
                 .copy(queueSourceTitle = QUEUE_SOURCE_ADDED_MANUALLY)
                 .takeIf { song.queueSourceTitle.isRecommendedQueueSource() && index > currentIndex }
         if (index == targetIndex && updatedSong == null) return
-        moveQueueEntry(entryKey, state.entries[targetIndex].key, updatedSong)
+        moveQueueEntry(entryKey, state.entries[targetIndex].key, updatedSong ?: state.entries[index].song)
     }
 
     fun playPlaylist(
         playlistId: String,
         title: String,
         shuffle: Boolean = false,
-    ) = playPagedCollection(title, shuffle) {
+    ) = playPagedCollection(title, shuffle, mixingOrigin = playlistId) {
         GlobalYouTubeRepository.instance.run {
             val page = getPlaylistPlaybackPage(playlistId)
             if (shuffle) completePlaylistPage(page, applyContentFilters = false) else page
@@ -781,6 +794,7 @@ class PlayerConnection(
     private fun playPagedCollection(
         title: String,
         shuffle: Boolean,
+        mixingOrigin: String? = null,
         load: suspend () -> PlaylistPage?,
     ) {
         cancelPlaylistRequest()
@@ -804,7 +818,14 @@ class PlayerConnection(
                     } else if (shuffle) {
                         shuffleQueue(songs, title, finite = true, playlistPage = page)
                     } else {
-                        playQueue(songs, queueTitle = title, finite = true, playlistPage = page, startVideo = false)
+                        playQueue(
+                            songs,
+                            queueTitle = title,
+                            finite = true,
+                            playlistPage = page,
+                            startVideo = false,
+                            mixingOrigin = mixingOrigin,
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -848,6 +869,7 @@ class PlayerConnection(
         playlistPage: PlaylistPage? = null,
         songsOnly: Boolean = false,
         startVideo: Boolean = false,
+        mixingOrigin: String? = null,
     ) {
         if (songs.any { it.isUnavailable }) {
             val queue = MusicQueue().apply { setQueue(songs, startIndex) }
@@ -861,18 +883,68 @@ class PlayerConnection(
                     playlistPage,
                     songsOnly,
                     startVideo,
+                    mixingOrigin,
                 )
             }
             return
         }
         if (deferUntilConnected {
-                playQueue(songs, startIndex, queueTitle, finite, shuffleModeEnabled, playlistPage, songsOnly, startVideo)
+                playQueue(songs, startIndex, queueTitle, finite, shuffleModeEnabled, playlistPage, songsOnly, startVideo, mixingOrigin)
             }
         ) {
             return
         }
         cancelPlaylistRequest()
         val generation = playlistRequestGeneration
+        playConnectedQueue(
+            generation,
+            songs,
+            startIndex,
+            queueTitle,
+            finite,
+            shuffleModeEnabled,
+            playlistPage,
+            songsOnly,
+            startVideo,
+            mixingOrigin = mixingOrigin,
+        )
+    }
+
+    internal fun playQueueAtGeneration(
+        generation: Long,
+        songs: List<SongItem>,
+        shuffle: Boolean,
+    ) {
+        if (songs.isEmpty()) return
+        if (deferUntilConnected { playQueueAtGeneration(generation, songs, shuffle) }) return
+        Settings.shared.pendingContinuePlayback = false
+        playConnectedQueue(
+            generation,
+            songs,
+            startIndex = if (shuffle) songs.indices.random() else 0,
+            queueTitle = null,
+            finite = true,
+            shuffleModeEnabled = shuffle,
+            playlistPage = null,
+            songsOnly = false,
+            startVideo = false,
+            startPlaying = true,
+        )
+    }
+
+    private fun playConnectedQueue(
+        generation: Long,
+        songs: List<SongItem>,
+        startIndex: Int,
+        queueTitle: String?,
+        finite: Boolean,
+        shuffleModeEnabled: Boolean?,
+        playlistPage: PlaylistPage?,
+        songsOnly: Boolean,
+        startVideo: Boolean,
+        startPlaying: Boolean? = null,
+        mixingOrigin: String? = null,
+    ) {
         // Synced queue snapshots have no continuation cursor in the wire protocol.
         if (playlistPage?.hasMore == true &&
             (AndroidListenTogetherManager.isGuestPlaybackLocked || AndroidDeviceConnect.manager.remote.willStartRemotePlayback)
@@ -898,6 +970,7 @@ class PlayerConnection(
                                 shuffleModeEnabled,
                                 songsOnly = songsOnly,
                                 startVideo = startVideo,
+                                mixingOrigin = mixingOrigin,
                             )
                         }
                     } catch (e: CancellationException) {
@@ -933,7 +1006,8 @@ class PlayerConnection(
             shuffleModeEnabled = shuffleModeEnabled,
             playlistPage = playlistPage,
             songsOnly = songsOnly,
-            startPlaying = localSongChangeStartsPlayback(),
+            startPlaying = startPlaying ?: localSongChangeStartsPlayback(),
+            mixingOrigin = mixingOrigin,
             startVideo = startVideo,
         )
     }
@@ -1003,6 +1077,94 @@ class PlayerConnection(
 
     fun rematchCurrentAudio(songId: String) {
         musicService?.rematchCurrentAudio(songId)
+    }
+
+    fun pausePlayback() = setPlayback(false)
+
+    fun resumePlayback() = setPlayback(true)
+
+    private suspend fun awaitMixingService(): MusicService? {
+        repeat(2) {
+            try {
+                awaitConnected()
+                return musicService
+            } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
+        }
+        return null
+    }
+
+    /** Queues the songs of a mixed playlist for background BPM/key analysis, waiting for the service at a cold start. */
+    suspend fun enqueueMixingAnalysis(
+        playlistId: String,
+        songs: List<SongItem>,
+    ) {
+        if (songs.isEmpty()) return
+        ensureConnected()
+        isConnected.first { it }
+        musicService?.mixingAnalysis?.enqueue(playlistId, songs)
+    }
+
+    /** Analyzes the pair open in the transition editor before the rest of its playlist. */
+    suspend fun analyzeMixingFirst(
+        playlistId: String,
+        songs: List<SongItem>,
+    ) {
+        ensureConnected()
+        isConnected.first { it }
+        musicService?.mixingAnalysis?.focus(playlistId, songs)
+    }
+
+    fun stopAnalyzingMixingFirst(songs: List<SongItem>) {
+        musicService?.mixingAnalysis?.unfocus(songs)
+    }
+
+    /** A local copy of [song] for the transition editor's live preview. */
+    suspend fun mixPreviewSource(song: SongItem): MixPreviewSource? = awaitMixingService()?.mixPreviewSource(song)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val mixPreviewVolume: Flow<Float> get() = isConnected.flatMapLatest { musicService?.player?.localVolume ?: flowOf(0f) }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val mixPreviewPlaybackStarts: Flow<Boolean>
+        get() =
+            isConnected
+                .flatMapLatest { musicService?.player?.isPlaying ?: flowOf(false) }
+                .distinctUntilChanged()
+                .drop(1)
+                .filter { it && musicService?.player?.isPlaying?.value == true && !AndroidDeviceConnect.manager.remote.isFollowing }
+
+    suspend fun pauseForMixPreview(): Boolean {
+        val player = musicService?.player ?: return false
+        if (AndroidListenTogetherManager.isGuestPlaybackLocked) return false
+        val remote = AndroidDeviceConnect.manager.remote
+        if (remote.isFollowing || castState.value.isConnected || !player.wantsPlayback) return true
+        // A Device Connect session sends the pause to its other devices first, then applies it here.
+        pausePlayback()
+        val paused = withTimeoutOrNull(3_000L) { player.wantsPlaybackState.first { !it } } != null
+        return paused && !remote.isFollowing
+    }
+
+    private fun setPlayback(requested: Boolean?) {
+        Settings.shared.pendingContinuePlayback = false
+        if (deferUntilConnected { setPlayback(requested) }) return
+        if (AndroidListenTogetherManager.isGuestPlaybackLocked) return
+        val service = musicService ?: return
+        val casting = service.castManager.state.value
+        val current = if (casting.isConnected) casting.isPlaying else service.player.wantsPlayback
+        // Only local playback has immediate intent. Remote reports can lag several commands.
+        if (requested == current && !casting.isConnected) return
+        val playing = requested ?: !current
+        val action = if (playing) DcPlaybackAction.PLAY else DcPlaybackAction.PAUSE
+        if (AndroidDeviceConnect.intercept(DcPlaybackCommand(action), expectedQueue = _queueSnapshot.value)) return
+        if (casting.isConnected) {
+            service.setCastPlayback(playing)
+        } else if (!playing) {
+            service.player.pause()
+        } else if (!service.player.retryPendingQueuePlayback()) {
+            service.player.resume()
+        }
     }
 
     override fun seekTo(position: Long) = seekTo(position, PlaybackSeekSource.Other)
@@ -1463,7 +1625,7 @@ class PlayerConnection(
         if (AndroidDeviceConnect.intercept(
                 DcPlaybackCommand(
                     DcPlaybackAction.MOVE,
-                    songs = listOfNotNull(updatedItem),
+                    songs = listOfNotNull(updatedItem?.takeUnless { it === state.entries[from].song }),
                     index = from,
                     toIndex = to,
                 ),
@@ -1594,6 +1756,7 @@ class PlayerConnection(
     fun replaceUpcomingQueueFromRemote(songs: List<SongItem>) {
         if (deferUntilConnected { replaceUpcomingQueueFromRemote(songs) }) return
         musicService?.player?.let { player ->
+            player.mixingOrigin = null
             if (_currentSong.value == null) {
                 player.setQueue(songs, startIndex = -1)
             } else {

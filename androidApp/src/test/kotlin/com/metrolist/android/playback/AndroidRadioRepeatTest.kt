@@ -155,14 +155,15 @@ class AndroidRadioRepeatTest {
                     val coordinator = AndroidQueueCoordinator(context, player, backgroundScope, repeat, MutableStateFlow(false), {}, {})
                     coordinator.transitions =
                         AndroidQueueTransitions(
-                            player,
-                            backgroundScope,
-                            AudioCacheManager(context, database),
-                            MusicVideoResolver(search = { _, _ -> SearchResultPage(emptyList()) }),
-                            coordinator,
-                            { _, _ -> null },
-                            { _, _, _, _ -> },
-                            {},
+                            player = player,
+                            scope = backgroundScope,
+                            audioCacheManager = AudioCacheManager(context, database),
+                            musicVideoResolver = MusicVideoResolver(search = { _, _ -> SearchResultPage(emptyList()) }),
+                            queue = coordinator,
+                            isCasting = { false },
+                            fetchPlaybackResource = { _, _, _ -> null },
+                            onPreloadFailure = { _, _, _, _ -> },
+                            onAdvance = {},
                             episodeResumePosition = { _, _ -> 0L },
                         )
                     if (startRadio) {

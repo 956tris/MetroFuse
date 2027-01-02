@@ -191,6 +191,7 @@ internal fun TabletPlayerContent(
     currentSong: PlayerViewModel.SongUiModel?,
     crossfadeNextArtworkUrl: String?,
     artworkCrossfadeProgress: () -> Float,
+    mixing: Boolean,
     isPlaying: Boolean,
     duration: Long,
     isLiked: Boolean,
@@ -436,6 +437,7 @@ internal fun TabletPlayerContent(
                                             currentUrl = requireNotNull(currentSong?.displayThumbnail),
                                             nextUrl = crossfadeNextArtworkUrl,
                                             progress = artworkCrossfadeProgress,
+                                            mix = mixing,
                                             contentDescription = stringResource(Res.string.album_art),
                                             modifier =
                                                 Modifier
@@ -846,6 +848,7 @@ internal fun LandscapePlayerContent(
     currentSong: PlayerViewModel.SongUiModel?,
     crossfadeNextArtworkUrl: String?,
     artworkCrossfadeProgress: () -> Float,
+    mixing: Boolean,
     isPlaying: Boolean,
     duration: Long,
     isLiked: Boolean,
@@ -1283,6 +1286,7 @@ internal fun LandscapePlayerContent(
                                             currentUrl = requireNotNull(currentSong?.displayThumbnail),
                                             nextUrl = crossfadeNextArtworkUrl,
                                             progress = artworkCrossfadeProgress,
+                                            mix = mixing,
                                             contentDescription = stringResource(Res.string.album_art),
                                             modifier =
                                                 Modifier

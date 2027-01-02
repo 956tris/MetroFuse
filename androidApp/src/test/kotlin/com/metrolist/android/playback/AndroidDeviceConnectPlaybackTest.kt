@@ -122,14 +122,15 @@ class AndroidDeviceConnectPlaybackTest {
                 val video = AndroidVideoModeController(context, player, backgroundScope, resolver, { it() }, { _, _ -> null }, {})
                 val transitions =
                     AndroidQueueTransitions(
-                        player,
-                        backgroundScope,
-                        AudioCacheManager(context, database),
-                        resolver,
-                        queue,
-                        { _, _ -> null },
-                        { _, _, _, _ -> },
-                        {},
+                        player = player,
+                        scope = backgroundScope,
+                        audioCacheManager = AudioCacheManager(context, database),
+                        musicVideoResolver = resolver,
+                        queue = queue,
+                        isCasting = { false },
+                        fetchPlaybackResource = { _, _, _ -> null },
+                        onPreloadFailure = { _, _, _, _ -> },
+                        onAdvance = {},
                         episodeResumePosition = { _, _ -> 0L },
                     )
                 queue.transitions = transitions

@@ -227,6 +227,7 @@ private class VerifyReleaseDistributableAction(
     private val appName: String,
     private val desktopClasses: File,
     private val sharedClasses: File,
+    private val licenseRoot: File,
     private val expectedSqlitePrefix: String,
     private val keptNativePrefixes: List<String>,
     private val expectedFfmpegPrefix: String,
@@ -330,6 +331,15 @@ private class VerifyReleaseDistributableAction(
         check("romanization/mandarin.bin" in packagedEntries) {
             "Release distributable is missing the Mandarin table"
         }
+        val resourcePrefix = "composeResources/com.metrolist.shared.generated.resources/files/licenses/"
+        val missingLicenses =
+            listOf("beatweave")
+                .flatMap { licenseRoot.resolve(it).walkTopDown() }
+                .filter { it.isFile }
+                .map { it.relativeTo(licenseRoot).invariantSeparatorsPath }
+                .filter { "$resourcePrefix$it" !in packagedEntries }
+                .toList()
+        check(missingLicenses.isEmpty()) { "Release distributable is missing license resources: $missingLicenses" }
         if (requiredArm64WebView != null && requiredArm64WebView !in packagedEntries) {
             throw GradleException("Release distributable is missing the ARM64 WebView native library $requiredArm64WebView")
         }
@@ -419,6 +429,8 @@ val verifyReleaseDistributableJars =
         inputs.dir(appDirectory)
         inputs.dir(desktopClasses)
         inputs.dir(sharedClasses)
+        val licenseRoot = project(":shared").layout.projectDirectory.dir("src/commonMain/composeResources/files/licenses")
+        inputs.dir(licenseRoot)
 
         val expectedSqlitePrefix = "org/sqlite/native/$sqliteNativePath/"
         val nucleusPlatform = jnaPlatform.replace("x86-64", "x64")
@@ -460,6 +472,7 @@ val verifyReleaseDistributableJars =
                 appName = appName,
                 desktopClasses = desktopClasses.get().asFile,
                 sharedClasses = sharedClasses.get().asFile,
+                licenseRoot = licenseRoot.asFile,
                 expectedSqlitePrefix = expectedSqlitePrefix,
                 keptNativePrefixes = keptNativePrefixes,
                 expectedFfmpegPrefix = expectedFfmpegPrefix,

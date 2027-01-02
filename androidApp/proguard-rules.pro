@@ -53,3 +53,6 @@
     public static int v(...);
     public static int d(...);
 }
+
+# BeatWeave's own ONNX backend stays unused; Mix runs MixBeatModel instead.
+-dontwarn ai.onnxruntime.**

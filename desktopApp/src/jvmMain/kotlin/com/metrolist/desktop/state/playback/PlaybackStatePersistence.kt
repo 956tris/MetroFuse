@@ -54,6 +54,7 @@ internal data class PlaybackStateWrite(
     val positionMs: Long,
     val repeatMode: RepeatMode,
     val force: Boolean = false,
+    val mixingOrigin: String? = null,
 )
 
 internal class PlaybackStateWriteQueue(
@@ -153,6 +154,7 @@ internal class PlaybackStatePersistence(
         positionMs: Long,
         repeatMode: RepeatMode,
         force: Boolean = false,
+        mixingOrigin: String? = null,
     ) {
         if (!store.persistentQueue) {
             clear()
@@ -162,9 +164,20 @@ internal class PlaybackStatePersistence(
             clear()
             return
         }
+        val orderedOrigin = mixingOrigin?.takeUnless { snapshot.isShuffled }
         var state = lastState
-        if (state == null || !state.queue.hasSameStructure(snapshot)) {
-            state = PersistedPlaybackState(snapshot, positionMs, repeatMode, UUID.randomUUID().toString())
+        if (state == null ||
+            !state.queue.hasSameStructure(snapshot) ||
+            state.mixingOrigin != orderedOrigin
+        ) {
+            state =
+                PersistedPlaybackState(
+                    snapshot,
+                    positionMs,
+                    repeatMode,
+                    UUID.randomUUID().toString(),
+                    orderedOrigin,
+                )
             store.persistentPlaybackState = json.encodeToString(PersistedPlaybackState.serializer(), state)
             lastState = state
         }
@@ -205,6 +218,12 @@ internal class PlaybackStatePersistence(
             }
         return state.copy(
             positionMs = checkpoint?.positionMs ?: state.positionMs,
+            mixingOrigin =
+                state.mixingOrigin?.takeIf {
+                    it.isNotBlank() && !state.queue.isShuffled &&
+                        state.queue.displayedItems.indices
+                            .all { index -> state.queue.originalIndices.getOrNull(index) == index }
+                },
             queue =
                 state.queue
                     .copy(

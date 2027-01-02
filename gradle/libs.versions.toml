@@ -8,6 +8,7 @@ composenativetray = "2.1.7"
 # Every Nucleus module must share one version: they all depend on nucleus.core-runtime.
 nucleusframework = "3.0.0-dev-202611061347"
 kuromoji = "0.9.0"
+beatweave = "0.10.0"
 kotlin = "2.4.21"
 compose = "1.13.0-beta02"
 composeMaterial3 = "1.13.0-beta02"
@@ -52,6 +53,8 @@ jmdns = "3.6.5"
 ktlintGradle = "14.2.0"
 
 [libraries]
+beatweave-analysis = { module = "io.github.adrielggmotion.beatweave:analysis", version.ref = "beatweave" }
+beatweave-learned-beats = { module = "io.github.adrielggmotion.beatweave:learned-beats", version.ref = "beatweave" }
 kotlin-annotations-jvm = { module = "org.jetbrains.kotlin:kotlin-annotations-jvm", version.ref = "kotlin" }
 robolectric = { module = "org.robolectric:robolectric", version = "4.17" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinxCoroutines" }
@@ -107,6 +110,7 @@ media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", versio
 media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 media3-datasource = { module = "androidx.media3:media3-datasource", version.ref = "media3" }
+media3-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
 media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 room-runtime = { module = "androidx.room3:room3-runtime", version.ref = "room" }
 room-compiler = { module = "androidx.room3:room3-compiler", version.ref = "room" }

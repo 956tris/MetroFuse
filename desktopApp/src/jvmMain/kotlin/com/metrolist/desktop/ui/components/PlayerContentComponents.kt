@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,9 +84,11 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isLive
 import com.metrolist.shared.model.previewAspectRatio
 import com.metrolist.shared.plugins.PluginUiSlot
+import com.metrolist.shared.model.previewThumbnailUrl
 import com.metrolist.shared.settings.PlayerBackgroundStyle
 import com.metrolist.shared.settings.PlayerType
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.ui.components.CrossfadeArtwork
 import com.metrolist.shared.ui.components.LiveBadge
 import com.metrolist.shared.ui.components.PlayerConnectedButtonGroup
 import com.metrolist.shared.ui.components.PlayerLikeShareButtons
@@ -165,24 +168,51 @@ fun PlayerCoreContent(
             contentAlignment = Alignment.Center,
         ) {
             var hasAnimatedFrame by remember(PlayerState.animatedCoverUrl) { mutableStateOf(false) }
+            val mix = PlayerState.mix.collectAsState()
+            val nextArtworkUrl by remember(currentTrack?.id) {
+                derivedStateOf {
+                    mix.value
+                        ?.nextSong
+                        ?.takeIf { it.id != currentTrack?.id }
+                        ?.previewThumbnailUrl
+                }
+            }
+            val contentScale = if (Settings.shared.cropAlbumArt) ContentScale.Crop else ContentScale.Fit
+            val artworkShape = RoundedCornerShape(28.dp)
             AsyncImage(
                 url = PlayerState.currentArtworkUrl ?: "",
                 artworkPreview = PlayerState.artworkPreview,
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .alpha(if (hasAnimatedFrame) 0f else 1f)
-                        .clip(RoundedCornerShape(28.dp))
-                        .shadow(24.dp, RoundedCornerShape(28.dp)),
+                        .alpha(if (hasAnimatedFrame || nextArtworkUrl != null) 0f else 1f)
+                        .clip(artworkShape)
+                        .shadow(24.dp, artworkShape),
                 extractColor = true,
-                contentScale = if (Settings.shared.cropAlbumArt) ContentScale.Crop else ContentScale.Fit,
+                contentScale = contentScale,
             )
-            PlayerState.animatedCoverUrl?.let { coverUrl ->
+            if (nextArtworkUrl != null) {
+                CrossfadeArtwork(
+                    currentUrl = PlayerState.currentArtworkUrl,
+                    nextUrl = nextArtworkUrl,
+                    progress = { mix.value?.progress ?: 0f },
+                    contentDescription = null,
+                    contentScale = contentScale,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .clip(artworkShape)
+                            .shadow(24.dp, artworkShape),
+                    mix = true,
+                )
+            }
+            // A blend shows both still covers, so the animated one makes room and stops decoding.
+            PlayerState.animatedCoverUrl?.takeIf { nextArtworkUrl == null }?.let { coverUrl ->
                 AnimatedCover(
                     url = coverUrl,
                     canvas = PlayerState.musicVideoCanvas,
                     active = PlayerState.isPlaying && !UiState.videoFullscreenObscuresPlayer,
-                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp)),
+                    modifier = Modifier.fillMaxSize().clip(artworkShape),
                     contentScale = ContentScale.Crop,
                     onFrameAvailabilityChanged = { hasAnimatedFrame = it },
                 )

@@ -52,6 +52,8 @@ data class PersistPlayerState(
     val radioQueuePlaylistId: String? = null,
     val radioQueueParams: String? = null,
     val revision: String? = null,
+    val recommendationLocked: Boolean = false,
+    val mixingOrigin: String? = null,
 ) : java.io.Serializable
 
 internal class PlaybackPersistenceWriter(

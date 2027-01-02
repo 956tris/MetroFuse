@@ -7,6 +7,9 @@ import com.metrolist.shared.equalizer.EqualizerProfiles
 import com.metrolist.shared.equalizer.MAX_AUDIO_BOOST_DB
 import com.metrolist.shared.equalizer.MIN_AUDIO_PREAMP_DB
 import com.metrolist.shared.equalizer.ParametricEqualizer
+import com.metrolist.shared.playback.automix.AUTOMIX_HANDOFF_TOLERANCE_MS
+import com.metrolist.shared.playback.automix.AutomixSplicer
+import com.metrolist.shared.playback.automix.AutomixTransition
 import com.metrolist.shared.playback.normalizationBoostPcm16
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
@@ -66,6 +69,11 @@ class AudioRenderer private constructor(
     private var processorPitch = 1f
     private var positionSpeed = 1f
     private var writtenFrameCount = 0L
+    @Volatile
+    private var automixSplicer: AutomixSplicer? = null
+    private var sourceFrame = 0L
+    private var streamStartFrame = 0L
+
     private var expectingOutput = false
     private var lastWriteAtNs = 0L
     private var lastUnderrunAtNs = 0L
@@ -116,7 +124,7 @@ class AudioRenderer private constructor(
                 val current = configuration()
                 equalizer.update(current.profile)
                 val boostDb = current.preampDb.coerceIn(MIN_AUDIO_PREAMP_DB, MAX_AUDIO_BOOST_DB)
-                val equalized = equalize(data, boostDb)
+                val equalized = equalize(splice(data), boostDb)
                 val (enabled, instant) = silenceSettings()
                 val input = silenceSkipper.process(equalized, enabled, instant, positionClock::skipSilence)
                 val chunks =
@@ -140,6 +148,80 @@ class AudioRenderer private constructor(
         }
     }
 
+    private fun splice(data: ByteArray): ByteArray {
+        val splicer = automixSplicer
+        val frame = sourceFrame
+        sourceFrame += data.size / (2 * channelCount)
+        if (splicer == null || channelCount != 2 || sampleRate != splicer.transition.sampleRate) return data
+        if (sourceFrame <= splicer.transition.startFrame) return data
+        // The next decoder starts at the handoff, without the zero padding of a partial final packet.
+        val bytes = ((splicer.transition.endFrame - frame) * 4).coerceIn(0L, data.size.toLong()).toInt()
+        val gain = if (splicer.transition.headroom > 1f) normalizationGain else 1f
+        return data.copyOf(bytes).also { splicer.apply(frame, it, gain) }
+    }
+
+    val isAutomixArmed: Boolean get() = automixSplicer != null
+
+    /** Splices [transition] into the current stream; false when its format does not match the mix. */
+    fun armAutomix(
+        transition: AutomixTransition,
+    ): Boolean =
+        synchronized(safeLock) {
+            if (!line.isOpen || channelCount != 2 || sampleRate != transition.sampleRate || sourceFrame > transition.startFrame) return false
+            disarmAutomix()
+            automixSplicer = AutomixSplicer(transition)
+            true
+        }
+
+    /** True once a mix that ends mid-song has been written: the outgoing track ends there. */
+    fun automixHandoffReached(durationMs: Long): Boolean =
+        synchronized(safeLock) {
+            val transition = automixSplicer?.transition ?: return false
+            sourceFrame >= transition.endFrame &&
+                transition.endFrame * 1000 / transition.sampleRate < durationMs - AUTOMIX_HANDOFF_TOLERANCE_MS
+        }
+
+    fun disarmAutomix(onlyIfPending: Boolean = false): Boolean =
+        synchronized(safeLock) {
+            val previous = automixSplicer ?: return true
+            // PCM already written into the device buffer can be ahead of the reported position.
+            if (onlyIfPending && sourceFrame > previous.transition.startFrame) return false
+            automixSplicer = null
+            true
+        }
+
+    internal fun supportsFormat(rate: Int, channels: Int): Boolean = sampleRate == rate && channelCount == channels
+
+    internal fun finishStream(shouldContinue: () -> Boolean): Boolean {
+        val (pending, generation, outputSpeed) =
+            synchronized(safeLock) {
+                if (!line.isOpen || !shouldContinue()) return false
+                val remaining =
+                    buildList {
+                        val tail = silenceSkipper.drain()
+                        if (tail.isNotEmpty()) tempoProcessor?.process(tail, ::add) ?: add(tail)
+                        tempoProcessor?.process(null, ::add)
+                    }
+                tempoProcessor?.close()
+                tempoProcessor = null
+                Triple(remaining, outputGeneration, playbackSpeed)
+            }
+        return pending.all { shouldContinue() && writeOutput(it, generation, outputSpeed, shouldContinue) }
+    }
+
+    internal fun continueStream(mediaMs: Long, nextNormalizationGain: Float): Boolean =
+        synchronized(safeLock) {
+            if (!line.isOpen) return false
+            streamStartFrame = writtenFrameCount
+            positionSpeed = playbackSpeed
+            positionClock.reset(mediaMs, streamStartFrame, playbackSpeed)
+            silenceSkipper.reset()
+            disarmAutomix()
+            sourceFrame = mediaMs * sampleRate / 1000
+            normalizationGain = nextNormalizationGain
+            true
+        }
+
     private fun writeOutput(
         data: ByteArray,
         generation: Long,
@@ -147,7 +229,7 @@ class AudioRenderer private constructor(
         isCurrent: () -> Boolean = { true },
     ): Boolean {
         val currentVol = if (volume == 0f || !hardwareVolumeApplied) volume else 1f
-        val boost = normalizationGain
+        val boost = if (automixSplicer?.transition?.let { it.headroom > 1f && sourceFrame > it.startFrame } == true) 1f else normalizationGain
         val processedData =
             if (currentVol != 1f || boost > 1f) {
                 applyVolume(data, currentVol, boost)
@@ -291,6 +373,9 @@ class AudioRenderer private constructor(
             safeLock.notifyAll()
             val lineFrame = line.longFramePosition
             writtenFrameCount = lineFrame
+            streamStartFrame = lineFrame
+            sourceFrame = mediaMs * sampleRate / 1000
+            disarmAutomix()
             positionSpeed = playbackSpeed
             positionClock.reset(mediaMs, lineFrame, playbackSpeed)
             silenceSkipper.reset()
@@ -300,7 +385,7 @@ class AudioRenderer private constructor(
 
     fun getPlayedPositionMs(): Long =
         if (line.isOpen) {
-            positionClock.position(line.longFramePosition)
+            positionClock.position(line.longFramePosition.coerceAtLeast(streamStartFrame))
         } else {
             0L
         }

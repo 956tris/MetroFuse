@@ -65,6 +65,7 @@ class DesktopManualNextTest {
                                 player,
                                 queue,
                                 video,
+                                mixingOriginFor = { null },
                                 fetch = { resource },
                                 onSongChanged = { song, resolved, _ ->
                                     assertEquals(next, song)

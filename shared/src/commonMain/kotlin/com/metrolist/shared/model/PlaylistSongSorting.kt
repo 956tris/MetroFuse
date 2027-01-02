@@ -187,6 +187,9 @@ fun YTItem.librarySearchKey(): String =
         is SongItem -> "song:$id"
     }
 
+fun SongItem.playlistOccurrenceIdentity(): String? =
+    playlistSetVideoId?.let { "remote:$it" } ?: playlistLocalMappingId?.let { "local:$it" }
+
 fun SongItem.playlistOccurrenceKey(fallbackIndex: Int): String =
     playlistSetVideoId ?: playlistLocalMappingId?.let { "local:$it" } ?: "$id@$fallbackIndex"
 

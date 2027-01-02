@@ -307,6 +307,16 @@ internal fun shouldRequestQueueVideo(
     return isVideoModeActive ?: (isVideoSong && !isPodcast)
 }
 
+// With music videos turned off, a requested video plays its own audio; only Song mode trades it for the album track.
+internal fun canSwapToAudioCounterpart(
+    videoPlaybackEnabled: Boolean,
+    networkConnected: Boolean,
+    remotePlaybackActive: Boolean = false,
+    guestPlaybackLocked: Boolean = false,
+    // Mix saves beats and transition times for the playlist's own recording, which can differ in length from the album track.
+    mixed: Boolean = false,
+): Boolean = videoPlaybackEnabled && networkConnected && !remotePlaybackActive && !guestPlaybackLocked && !mixed
+
 internal fun isQueuePlaybackModeCurrent(
     song: SongItem,
     requestedWantVideo: Boolean,

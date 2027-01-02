@@ -253,14 +253,15 @@ class StartupShufflePersistenceTest {
             ).apply {
                 transitions =
                     AndroidQueueTransitions(
-                        player,
-                        scope,
-                        AudioCacheManager(RuntimeEnvironment.getApplication(), database),
-                        MusicVideoResolver(search = { _, _ -> SearchResultPage(emptyList()) }),
-                        this,
-                        { _, _ -> null },
-                        { _, _, _, _ -> },
-                        {},
+                        player = player,
+                        scope = scope,
+                        audioCacheManager = AudioCacheManager(RuntimeEnvironment.getApplication(), database),
+                        musicVideoResolver = MusicVideoResolver(search = { _, _ -> SearchResultPage(emptyList()) }),
+                        queue = this,
+                        isCasting = { false },
+                        fetchPlaybackResource = { _, _, _ -> null },
+                        onPreloadFailure = { _, _, _, _ -> },
+                        onAdvance = {},
                         episodeResumePosition = { _, _ -> 0L },
                     )
             }

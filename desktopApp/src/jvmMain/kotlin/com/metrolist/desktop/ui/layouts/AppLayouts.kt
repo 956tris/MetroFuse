@@ -93,8 +93,10 @@ import com.metrolist.desktop.ui.components.LyricsDrawer
 import com.metrolist.desktop.ui.components.PersistentPlayerDrawer
 import com.metrolist.desktop.ui.components.StandardBottomPlayer
 import com.metrolist.desktop.ui.components.TopBarWithPlayer
+import com.metrolist.desktop.ui.components.TransitionEditorSideSheet
 import com.metrolist.desktop.ui.components.VideoMiniViewer
 import com.metrolist.desktop.ui.components.deviceConnectSideSheetWidth
+import com.metrolist.desktop.ui.components.transitionEditorSideSheetWidth
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.close
 import com.metrolist.shared.generated.resources.desktop_navigation_together
@@ -520,7 +522,10 @@ private fun ColumnScope.MainLayoutContent(
     onLibraryScrollStateChange: (LazyGridState) -> Unit,
 ) {
     BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxSize()) {
-        val availableSupportingWidth = (maxWidth - LayoutConstants.MinimumPrimaryPaneWidth).coerceAtLeast(0.dp)
+        val transitionEditorWidth = transitionEditorSideSheetWidth(maxWidth, LayoutConstants.MinimumPrimaryPaneWidth)
+        val dockedEditorWidth = if (UiState.transitionEditor != null) transitionEditorWidth else 0.dp
+        val availableSupportingWidth =
+            (maxWidth - LayoutConstants.MinimumPrimaryPaneWidth - dockedEditorWidth).coerceAtLeast(0.dp)
         val playerDrawersOverlayContent = availableSupportingWidth < 280.dp
         val overlayWidth = maxWidth
         val deviceConnectWidth = deviceConnectSideSheetWidth(maxWidth)
@@ -658,12 +663,22 @@ private fun ColumnScope.MainLayoutContent(
                 if (!deviceConnectOverlaysContent) {
                     DeviceConnectSideSheet(panelWidth = deviceConnectWidth)
                 }
+
+                // Always docked, so a resize never recreates the editor and drops its draft.
+                TransitionEditorSideSheet(panelWidth = transitionEditorWidth)
             }
 
             if (playerDrawersOverlayContent) {
-                Row(Modifier.align(Alignment.CenterEnd).fillMaxHeight()) {
-                    PersistentPlayerDrawer(colorScheme = colorScheme, availableWidth = overlayWidth)
-                    LyricsDrawer(colorScheme = colorScheme, availableWidth = overlayWidth)
+                // The drawers slide over the content, never over the docked editor.
+                Row(Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = dockedEditorWidth)) {
+                    PersistentPlayerDrawer(
+                        colorScheme = colorScheme,
+                        availableWidth = (overlayWidth - dockedEditorWidth).coerceAtLeast(0.dp),
+                    )
+                    LyricsDrawer(
+                        colorScheme = colorScheme,
+                        availableWidth = (overlayWidth - dockedEditorWidth).coerceAtLeast(0.dp),
+                    )
                 }
             }
 
