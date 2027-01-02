@@ -374,6 +374,56 @@ class MusicService :
     val isVideoViewerVisible: StateFlow<Boolean> get() = videoMode.isVideoViewerVisible
 
     private val castDisconnectSuppression = CastDisconnectSuppression()
+    private data class PrefetchedResource(
+        val resource: PlaybackResource,
+        val quality: AudioQuality,
+        val networkScope: String,
+        val cachedAtMs: Long,
+    )
+
+    private val prefetchedResources = ConcurrentHashMap<String, PrefetchedResource>()
+    private var restoredWarmupJob: Job? = null
+
+    private fun rememberPrefetchedResource(
+        song: SongItem,
+        resource: PlaybackResource,
+    ) {
+        if (resource.url.isBlank() || resource.hasVideo || resource.isLive) return
+        val now = SystemClock.elapsedRealtime()
+        prefetchedResources[song.id] =
+            PrefetchedResource(
+                resource = resource,
+                quality = playbackAudioQuality(),
+                networkScope = PlaybackNetworkStateStore.current.scope,
+                cachedAtMs = now,
+            )
+        if (prefetchedResources.size > 32) {
+            prefetchedResources.entries
+                .sortedBy { it.value.cachedAtMs }
+                .take(prefetchedResources.size - 32)
+                .forEach { prefetchedResources.remove(it.key) }
+        }
+    }
+
+    private fun consumePrefetchedResource(songId: String): PlaybackResource? {
+        val entry = prefetchedResources[songId] ?: return null
+        val now = SystemClock.elapsedRealtime()
+        val expiredByTtl = now - entry.cachedAtMs > 10 * 60_000L
+        val expiredByUrl =
+            entry.resource.expiresAt?.let { expiry ->
+                expiry <= Clock.System.now() + kotlin.time.Duration.parse("60s")
+            } == true
+        val staleContext =
+            entry.quality != playbackAudioQuality() ||
+                entry.networkScope != PlaybackNetworkStateStore.current.scope ||
+                Settings.shared.offlineMode
+        if (expiredByTtl || expiredByUrl || staleContext) {
+            prefetchedResources.remove(songId, entry)
+            return null
+        }
+        return entry.resource
+    }
+
     private var streamRecoveryVideoId: String? = null
     private var streamRecoveryBudget: PlaybackRecoveryBudget? = null
     private var consecutiveFailureSkips = 0
@@ -496,6 +546,7 @@ class MusicService :
                     )
                 },
                 onAdvance = { advanceQueueAfterCurrent() },
+                onResourcePrefetched = ::rememberPrefetchedResource,
             )
         queueCoordinator.transitions = transitions
         videoMode =
@@ -1513,6 +1564,32 @@ class MusicService :
         }
 
         val networkFailure = PlaybackNetworkRecovery.handles(failure, failureCategory)
+        if (networkFailure && canUseAudioCache(song.id)) {
+            val localFallback = audioCacheManager.getCachedPlaybackResource(song)
+            if (localFallback != null &&
+                player.currentPlaybackInstanceId == failedPlaybackInstanceId &&
+                player.latestQueuePlaybackRequestId == queueRequestId &&
+                player.currentSong.value?.id == videoId
+            ) {
+                val swapped =
+                    player.prepareAndPlay(
+                        song = song,
+                        resource = localFallback,
+                        positionMs = player.getRealtimePositionMs(),
+                        resumePlayback = player.wantsPlayback,
+                        positionMsProvider = player::getRealtimePositionMs,
+                        playWhenReadyProvider = { player.wantsPlayback },
+                        shouldCommit = {
+                            player.currentPlaybackInstanceId == failedPlaybackInstanceId &&
+                                player.latestQueuePlaybackRequestId == queueRequestId &&
+                                player.currentSong.value?.id == videoId
+                        },
+                        recoveryPlaybackInstanceId = failedPlaybackInstanceId,
+                        seekSource = PlaybackSeekSource("recovery", mapOf("reason" to "local_cache_fallback")),
+                    )
+                if (swapped) return
+            }
+        }
         if (networkFailure) {
             PlaybackNetworkStateStore.noteNetworkFailure()
             val recovered =
@@ -1845,21 +1922,27 @@ class MusicService :
             }
         val fastResource =
             if (fastPlan != null) {
-                withQueuePlaybackResolveDeadline(resolveBudget.deadlineAtMs, SystemClock::elapsedRealtime) {
-                    val resource =
-                        try {
-                            PluginServicesStore.current?.resolveProviders(
-                                playbackSong.id,
-                                playbackSong,
-                                quality,
-                                setOf(fastPlan.fastProviderId),
-                            )
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            null
-                        }
-                    PlaybackFetchResult(resource = resource)
+                val fastDeadline = minOf(resolveBudget.deadlineAtMs, SystemClock.elapsedRealtime() + 4_500L)
+                withQueuePlaybackResolveDeadline(fastDeadline, SystemClock::elapsedRealtime) {
+                    val orderedFastIds = listOf(fastPlan.fastProviderId) + fastPlan.fallbackFastProviderIds
+                    var resolved: PlaybackResource? = null
+                    for (providerId in orderedFastIds) {
+                        resolved =
+                            try {
+                                PluginServicesStore.current?.resolveProviders(
+                                    playbackSong.id,
+                                    playbackSong,
+                                    quality,
+                                    setOf(providerId),
+                                )
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
+                        if (resolved != null) break
+                    }
+                    resolved?.let { PlaybackFetchResult(resource = it) } ?: PlaybackFetchResult()
                 }?.resource
             } else {
                 null
@@ -2690,6 +2773,21 @@ class MusicService :
             if (restored) {
                 Settings.shared.pendingContinuePlayback = Settings.shared.promptContinuePlayback
                 updateWidgetsSnapshot()
+                val restoredSong = restoredSongs.getOrNull(restoredQueue.currentIndex)
+                if (restoredSong != null && !restoredSong.isLocal && !restoredSong.id.startsWith("local_") &&
+                    PlaybackNetworkStateStore.current.connected && !Settings.shared.offlineMode
+                ) {
+                    restoredWarmupJob?.cancel()
+                    restoredWarmupJob =
+                        serviceScope.launch(Dispatchers.IO) {
+                            delay(1_500L)
+                            if (!PlaybackNetworkStateStore.current.connected || Settings.shared.offlineMode) return@launch
+                            if (audioCacheManager.isCached(restoredSong.id)) return@launch
+                            val res = fetchPlaybackResource(restoredSong, wantVideo = false).resource ?: return@launch
+                            val enriched = audioCacheManager.prefetchPlayback(res)
+                            rememberPrefetchedResource(restoredSong, enriched)
+                        }
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -2876,6 +2974,9 @@ class MusicService :
             cachedAudioResource(wantVideo && connected) {
                 if (canUseAudioCache(song.id)) audioCacheManager.getCachedPlaybackResource(song) else null
             }?.let { return@withContext PlaybackFetchResult(resource = it) }
+            if (!wantVideo && connected && canUseAudioCache(song.id)) {
+                consumePrefetchedResource(song.id)?.let { return@withContext PlaybackFetchResult(resource = it) }
+            }
             if (!connected && !song.isLocal && !song.id.startsWith("local_")) return@withContext PlaybackFetchResult()
             val hints = song.toAndroidContentHints(wantVideo = wantVideo)
             Timber.tag(MUSIC_VIDEO_TAG).d(
@@ -3145,6 +3246,9 @@ class MusicService :
     }
 
     override fun onDestroy() {
+        restoredWarmupJob?.cancel()
+        restoredWarmupJob = null
+        prefetchedResources.clear()
         fastStartUpgradeJob?.cancel()
         fastStartUpgradeJob = null
         playbackBenchmark.cancel()

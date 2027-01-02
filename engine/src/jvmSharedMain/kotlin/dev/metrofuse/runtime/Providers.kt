@@ -14,6 +14,7 @@ import kotlin.math.roundToLong
 data class AudioFastStartPlan(
     val fastProviderId: String,
     val upgradeProviderIds: List<String>,
+    val fallbackFastProviderIds: List<String> = emptyList(),
 )
 
 object MetadataMapping {
@@ -191,7 +192,7 @@ class ProviderPipelines(
         if (topMeasured != null && topMeasured <= FAST_TOP_THRESHOLD_MS) return null
         val topEstimate = topMeasured ?: DEFAULT_LOSSLESS_ESTIMATE_MS
         val ownerHint = query.identity.identifiers["pluginOwner"] ?: query.identity.canonicalId.substringBefore(':', "")
-        val fastest =
+        val rankedFast =
             candidates
                 .drop(1)
                 .filterNot { isLosslessAudioCapabilities(it.provider.capabilities) }
@@ -205,13 +206,14 @@ class ProviderPipelines(
                                 DEFAULT_FAST_ESTIMATE_MS
                             }
                     entry to est
-                }.minByOrNull { it.second }
-                ?: return null
+                }.sortedBy { it.second }
+        val fastest = rankedFast.firstOrNull() ?: return null
         if (fastest.second + FAST_START_MIN_SAVINGS_MS >= topEstimate) return null
         val fastIndex = candidates.indexOfFirst { it.id == fastest.first.id }
         if (fastIndex <= 0) return null
         val upgrades = candidates.take(fastIndex).map { it.id }
-        return if (upgrades.isEmpty()) null else AudioFastStartPlan(fastest.first.id, upgrades)
+        val fallbackFast = rankedFast.drop(1).map { it.first.id }
+        return if (upgrades.isEmpty()) null else AudioFastStartPlan(fastest.first.id, upgrades, fallbackFast)
     }
 
     private fun isLosslessAudioCapabilities(capabilities: AudioCapabilities): Boolean {

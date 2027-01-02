@@ -41,6 +41,7 @@ object PlaybackNetworkRecovery {
             var stalledMs = 0L
             var nextAttemptMs = 0L
             var backoffMs = 1_000L
+            var wasConnected = connected()
             var attempt: Deferred<Boolean>? = null
             var recovered = false
             val revision = MutableStateFlow(0L)
@@ -49,6 +50,12 @@ object PlaybackNetworkRecovery {
             try {
                 while (true) {
                     val now = clock.elapsedNow().inWholeMilliseconds
+                    val isConnectedNow = connected()
+                    if (!wasConnected && isConnectedNow) {
+                        nextAttemptMs = 0L
+                        backoffMs = 1_000L
+                    }
+                    wasConnected = isConnectedNow
                     if (attempt?.isCompleted == true) {
                         if (attempt.await()) {
                             recovered = true
@@ -86,11 +93,11 @@ object PlaybackNetworkRecovery {
                     previousPosition = position
                     onReconnecting(stalledMs >= 1_000L)
                     if (stalledMs >= 120_000L) break
-                    if (attempt == null && connected() && now >= nextAttemptMs) {
+                    if (attempt == null && isConnectedNow && now >= nextAttemptMs) {
                         attempt =
                             async {
                                 try {
-                                    withTimeoutOrNull(30_000L) { retry() } == true
+                                    withTimeoutOrNull(12_000L) { retry() } == true
                                 } catch (cancelled: CancellationException) {
                                     currentCoroutineContext().ensureActive()
                                     false

@@ -74,7 +74,7 @@ internal class NormalizationAudioProcessor(
     ) = if (gain < 1f) (sample * gain).toInt().toShort() else normalizationBoostPcm16(sample, gain)
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        if (pendingOutput.hasRemaining()) return
+        if (inputBuffer === pendingInput && pendingOutput.hasRemaining()) return
         if (pendingInput !== AudioProcessor.EMPTY_BUFFER) {
             pendingInput.position(pendingInput.limit())
             pendingInput = AudioProcessor.EMPTY_BUFFER

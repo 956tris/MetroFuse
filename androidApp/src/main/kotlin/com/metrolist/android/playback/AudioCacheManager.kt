@@ -500,21 +500,25 @@ class AudioCacheManager(
             ).withCachedFormat(database.dao().format(songId).first())
         }
 
-    suspend fun prefetchPlayback(resource: PlaybackResource) {
-        try {
-            if (Settings.shared.maxSongCacheSize == 0) return
-            val cacheResource = cacheableAudioResource(resource)?.takeIf { it.isDirectFile } ?: return
-            if (isCached(cacheResource.musicVideoId ?: cacheResource.videoId)) return
+    suspend fun prefetchPlayback(
+        resource: PlaybackResource,
+        prefetchBytes: Long = com.metrolist.shared.playback.PLAYBACK_PRE_CACHE_BYTES,
+    ): PlaybackResource {
+        return try {
+            if (Settings.shared.maxSongCacheSize == 0) return resource
+            val cacheResource = cacheableAudioResource(resource)?.takeIf { it.isDirectFile } ?: return resource
+            if (isCached(cacheResource.musicVideoId ?: cacheResource.videoId)) return resource
             val configured = Settings.shared.maxSongCacheSize.toLong() * 1024L * 1024L
             val budget = if (configured < 0L) MAX_AUDIO_BYTES else minOf(MAX_AUDIO_BYTES, configured)
-            val incoming = cacheResource.contentLengthBytes ?: return
-            if (incoming > budget) return
-            evictIfNeeded(incoming, incoming)
-            PlaybackPreCache.prefetch(cacheResource, playbackCaptureDirectory(context), budget)
+            val incoming = cacheResource.contentLengthBytes
+            if (incoming != null && incoming > budget) return resource
+            if (incoming != null) evictIfNeeded(incoming, incoming)
+            PlaybackPreCache.prefetch(cacheResource, playbackCaptureDirectory(context), budget, prefetchBytes)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             Timber.tag(TAG).w(e, "Playback pre-cache failed")
+            resource
         }
     }
 

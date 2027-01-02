@@ -8,6 +8,7 @@ import dev.metrofuse.api.HomeShelf
 import dev.metrofuse.api.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
@@ -16,6 +17,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -34,9 +39,45 @@ class PluginHomes(
     private val scope: CoroutineScope,
     private val timeoutMs: Long = 15_000,
     private val onFailure: (String, String, Throwable) -> Unit = { _, _, _ -> },
+    private val cacheDir: File? = null,
 ) {
+    private val cacheJson = Json { ignoreUnknownKeys = true }
     val pages = MutableStateFlow<Map<String, PluginHomeState>>(emptyMap())
     private val bindings = ConcurrentHashMap<String, Binding>()
+
+    private fun cacheFile(owner: String): File? {
+        val dir = cacheDir ?: return null
+        val safe = owner.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return File(dir, "$safe.json")
+    }
+
+    private fun readCachedShelves(owner: String): List<HomeShelf>? =
+        runCatching {
+            val file = cacheFile(owner) ?: return null
+            if (!file.isFile) return null
+            val shelves = cacheJson.decodeFromString<List<HomeShelf>>(file.readText())
+            validateHome(shelves)
+            shelves.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+
+    private fun writeCachedShelves(
+        owner: String,
+        shelves: List<HomeShelf>,
+    ) {
+        val file = cacheFile(owner) ?: return
+        val snapshot = shelves.take(8).map { it.copy(items = it.items.take(24)) }
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(cacheJson.encodeToString(snapshot))
+                if (!tmp.renameTo(file)) {
+                    file.writeText(tmp.readText())
+                    tmp.delete()
+                }
+            }
+        }
+    }
 
     private class Binding(
         val scope: CoroutineScope,
@@ -59,7 +100,10 @@ class PluginHomes(
     ) {
         unbind(owner)
         bindings[owner] = Binding(CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job])), getPage)
-        pages.update { it + (owner to PluginHomeState()) }
+        val cached = readCachedShelves(owner)
+        pages.update {
+            it + (owner to if (cached != null) PluginHomeState(shelves = cached, loaded = true) else PluginHomeState())
+        }
     }
 
     fun unbind(owner: String) {
@@ -91,7 +135,15 @@ class PluginHomes(
         val revision = binding.revision.incrementAndGet()
         binding.request = request
         binding.seenContinuations.clear()
-        update(owner, binding, revision) { it.copy(loading = true, error = false, loadingMore = false, loadMoreError = false) }
+        val keepVisible = !force && previous.shelves.isNotEmpty()
+        update(owner, binding, revision) {
+            it.copy(
+                loading = !keepVisible,
+                error = false,
+                loadingMore = false,
+                loadMoreError = false,
+            )
+        }
         binding.job =
             binding.scope.launch {
                 try {
@@ -99,13 +151,14 @@ class PluginHomes(
                     validateHome(page.shelves)
                     val continuation = nextContinuation(binding, page.continuation, page.shelves)
                     update(owner, binding, revision) { PluginHomeState(page.shelves, loaded = true, continuation = continuation) }
+                    if (page.shelves.isNotEmpty()) writeCachedShelves(owner, page.shelves)
                 } catch (error: CancellationException) {
                     if (error !is TimeoutCancellationException) throw error
                     notifyPluginFailure(owner, "home.load", error, onFailure)
-                    update(owner, binding, revision) { it.copy(loading = false, error = true) }
+                    update(owner, binding, revision) { it.copy(loading = false, error = force || it.shelves.isEmpty()) }
                 } catch (error: Throwable) {
                     notifyPluginFailure(owner, "home.load", error, onFailure)
-                    update(owner, binding, revision) { it.copy(loading = false, error = true) }
+                    update(owner, binding, revision) { it.copy(loading = false, error = force || it.shelves.isEmpty()) }
                 }
             }
     }

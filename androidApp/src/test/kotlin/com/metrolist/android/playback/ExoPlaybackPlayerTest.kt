@@ -472,8 +472,9 @@ class ExoPlaybackPlayerTest {
                             ExoPlaybackPlayer::class.java
                                 .getDeclaredMethod(
                                     "completePlaybackAtEof",
+                                    Long::class.javaPrimitiveType,
                                 ).apply { isAccessible = true }
-                                .invoke(player)
+                                .invoke(player, 0L)
                         }
 
                         else -> {

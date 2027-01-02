@@ -40,7 +40,7 @@ object PlaybackNetworkStateStore {
         if (requested != AudioQuality.AUTO) return requested
         val network = current
         val recentFailure = recovery.value?.let { it.first == network.scope && it.second.hasNotPassedNow() } == true
-        return if (network.connected && (network.isMetered || network.lowBandwidth || network.isCellular || recentFailure)) {
+        return if (network.connected && (network.lowBandwidth || recentFailure)) {
             AudioQuality.LOW
         } else {
             requested

@@ -12,7 +12,9 @@ import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.isVideoSong
 import com.metrolist.shared.playback.MixingPair
 import com.metrolist.shared.playback.MixingTransitionChanges
+import com.metrolist.shared.playback.PLAYBACK_PRE_CACHE_BYTES
 import com.metrolist.shared.playback.PLAYBACK_PRE_CACHE_DELAY_MS
+import com.metrolist.shared.playback.PLAYBACK_PRE_CACHE_METERED_BYTES
 import com.metrolist.shared.playback.PlaybackCrossfadeController
 import com.metrolist.shared.playback.SleepTimerController
 import com.metrolist.shared.playback.audioQualityOf
@@ -82,6 +84,7 @@ internal class AndroidQueueTransitions(
         to: SongItem,
     ) -> MixingPair? = { _, _, _ -> null },
     private val episodeResumePosition: suspend (SongItem, Long) -> Long,
+    private val onResourcePrefetched: (SongItem, PlaybackResource) -> Unit = { _, _ -> },
 ) {
     companion object {
         private const val TAG = "MusicService"
@@ -342,8 +345,8 @@ internal class AndroidQueueTransitions(
                 }
         }
 
-        // Predictive head-chunk prefetch: warm the next 2 queued tracks to disk 2.5s after a track starts
-        // so tapping Next/Skip starts from local storage in <50 ms without competing with initial startup.
+        // Predictive head-chunk prefetch: warm upcoming queued tracks to disk 1s after a track starts
+        // so tapping Next/Skip starts from memory + local storage in <50 ms without competing with initial startup.
         scope.launch {
             player.currentSong
                 .map { it?.id }
@@ -354,15 +357,19 @@ internal class AndroidQueueTransitions(
                     if (activeSongId == null) return@collect
                     headPrefetchJob =
                         scope.launch(Dispatchers.IO) {
-                            delay(2_500L)
+                            delay(1_000L)
                             if (isCasting() || Settings.shared.maxSongCacheSize == 0 || Settings.shared.offlineMode) return@launch
+                            val network = PlaybackNetworkStateStore.current
+                            if (!network.connected || network.lowBandwidth) return@launch
                             if (playbackAudioQuality() == com.metrolist.innertubex.extraction.AudioQuality.LOW) return@launch
-                            if (!PlaybackNetworkStateStore.current.connected) return@launch
+                            val metered = network.isMetered || network.isCellular
+                            val maxTracks = if (metered) 1 else 3
+                            val prefetchBytes = if (metered) PLAYBACK_PRE_CACHE_METERED_BYTES else PLAYBACK_PRE_CACHE_BYTES
                             val idx = player.currentMediaItemIndex.value
                             val upcoming =
                                 player.songQueue.value
                                     .drop((idx + 1).coerceAtLeast(0))
-                                    .take(2)
+                                    .take(maxTracks)
                                     .filter { !it.isLocal && !it.id.startsWith("local_") }
                             for (song in upcoming) {
                                 if (!isActive) return@launch
@@ -375,7 +382,8 @@ internal class AndroidQueueTransitions(
                                     } catch (_: Exception) {
                                         null
                                     } ?: continue
-                                audioCacheManager.prefetchPlayback(res)
+                                val enriched = audioCacheManager.prefetchPlayback(res, prefetchBytes)
+                                onResourcePrefetched(song, enriched)
                             }
                         }
                 }

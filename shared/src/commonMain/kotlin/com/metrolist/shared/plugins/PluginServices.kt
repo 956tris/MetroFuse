@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.emptyFlow
 data class FastStartUpgradePlan(
     val fastProviderId: String,
     val upgradeProviderIds: List<String>,
+    val fallbackFastProviderIds: List<String> = emptyList(),
 )
 
 /** Optional platform bridge. Platforms without a plugin runtime retain upstream behavior. */

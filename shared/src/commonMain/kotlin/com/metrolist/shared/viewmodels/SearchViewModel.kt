@@ -14,6 +14,7 @@ import com.metrolist.shared.plugins.musicFrontendOwnerChanges
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTubeRepository
+import com.metrolist.shared.utils.getCurrentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -54,6 +55,33 @@ class SearchViewModel(
     private var unfilteredRecentSearchItems = emptyList<YTItem>()
     private var localSearchHistory = emptyList<String>()
     private var historySession = repository.sessionSnapshot()
+    private val summaryCache = linkedMapOf<String, Pair<Long, SearchSummaryPage>>()
+
+    private fun summaryCacheKey(query: String): String =
+        "${effectiveMusicFrontendOwner()}|${query.trim().lowercase()}"
+
+    private fun cachedSummary(query: String): SearchSummaryPage? {
+        val key = summaryCacheKey(query)
+        val entry = summaryCache[key] ?: return null
+        if (getCurrentTimeMillis() - entry.first > 180_000L) {
+            summaryCache.remove(key)
+            return null
+        }
+        summaryCache.remove(key)
+        summaryCache[key] = entry
+        return entry.second
+    }
+
+    private fun rememberSummary(
+        query: String,
+        summary: SearchSummaryPage,
+    ) {
+        if (summary.onlineSearchFailed) return
+        val key = summaryCacheKey(query)
+        summaryCache.remove(key)
+        summaryCache[key] = getCurrentTimeMillis() to summary
+        while (summaryCache.size > 20) summaryCache.remove(summaryCache.keys.first())
+    }
 
     init {
         scope.launch {
@@ -62,6 +90,7 @@ class SearchViewModel(
                 searchJob?.cancel()
                 filterJob?.cancel()
                 cancelLoadMore()
+                summaryCache.clear()
                 _uiState.update {
                     it.copy(
                         searchSuggestions = null,
@@ -81,6 +110,7 @@ class SearchViewModel(
             }
         scope.launch {
             BlockedContent.version.drop(1).collect {
+                summaryCache.clear()
                 _uiState.update { it.copy(recentSearchItems = visibleRecentSearchItems()) }
                 val state = _uiState.value
                 val updatedState =
@@ -128,7 +158,7 @@ class SearchViewModel(
         if (newQuery.length >= 2) {
             suggestionsJob =
                 scope.launch {
-                    delay(300L.milliseconds)
+                    delay(180L.milliseconds)
                     val result = repository.getSearchSuggestions(newQuery) ?: return@launch
                     if (isCurrentSearchRequest(_uiState.value, newQuery, submitted = false)) {
                         _uiState.update { state ->
@@ -178,11 +208,26 @@ class SearchViewModel(
                 }
 
                 try {
+                    val cached = cachedSummary(currentQuery)
+                    if (cached != null) {
+                        if (isCurrentSearchRequest(_uiState.value, currentQuery, filter = null)) {
+                            _uiState.update { state ->
+                                state.copy(
+                                    unfilteredSearchSummary = cached,
+                                    searchSummary = cached.withoutBlockedSongs(),
+                                    searchFailed = false,
+                                    isSearching = false,
+                                )
+                            }
+                        }
+                        return@launch
+                    }
                     val summary =
                         repository.getSearchSummary(
                             currentQuery,
                             recordSearchHistory = recordSearchHistory,
                         )
+                    rememberSummary(currentQuery, summary)
                     if (isCurrentSearchRequest(_uiState.value, currentQuery, filter = null)) {
                         _uiState.update { state ->
                             state.copy(

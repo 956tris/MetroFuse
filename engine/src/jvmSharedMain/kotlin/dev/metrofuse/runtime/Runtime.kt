@@ -224,7 +224,7 @@ class Runtime(
         }
 
     val logins = PluginLogins(scope, credentialStore, onFailure = ::reportPluginFailure)
-    val homes = PluginHomes(scope, onFailure = ::reportPluginFailure)
+    val homes = PluginHomes(scope, onFailure = ::reportPluginFailure, cacheDir = File(storage, "home-cache"))
     val homeSources = plugins.map(::pluginHomeSources).stateIn(scope, SharingStarted.Eagerly, emptyList())
     private val gate = Mutex()
     private val initialization = Mutex()

@@ -258,6 +258,7 @@ internal class TimelineDurationPublicationTracker {
     private var songId: String? = null
     private var playbackRequestId = -1L
     private var publishedDurationMs: Long? = null
+    private var publishedRuntimeDuration = false
 
     fun shouldPublish(
         song: SongItem?,
@@ -268,9 +269,11 @@ internal class TimelineDurationPublicationTracker {
             songId = song?.id
             this.playbackRequestId = playbackRequestId
             publishedDurationMs = song?.duration?.times(1000L)
+            publishedRuntimeDuration = false
         }
-        if (song == null || song.isLive || durationMs <= 0L || durationMs == publishedDurationMs) return false
+        if (publishedRuntimeDuration || song == null || song.isLive || durationMs <= 0L || durationMs == publishedDurationMs) return false
         publishedDurationMs = durationMs
+        publishedRuntimeDuration = true
         return true
     }
 }

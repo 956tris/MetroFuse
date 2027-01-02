@@ -1840,7 +1840,7 @@ class ExoPlaybackPlayer(
             if (spliceProcessors[exo]?.mixing != mixing) applyAudioPreferences()
             val mixPair = mixing && queue.peekNext()?.let { isMixingPair(currentSong.value, it) } == true
             val gapless =
-                startPaused && positionMs == 0L && !resource.hasVideo && !resource.isLive &&
+                mixPair && startPaused && positionMs == 0L && !resource.hasVideo && !resource.isLive &&
                     currentResource?.hasVideo == false && currentResource?.isLive == false &&
                     // The next song cannot join a player whose renderers were chosen for the other mode.
                     spliceProcessors[exo]?.mixing == mixing &&
@@ -1901,11 +1901,6 @@ class ExoPlaybackPlayer(
                     onFailure(error)
                     null
                 }
-            }
-            val separateAudioSession = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)
-            // A PCM preload can move system effects off an offloaded track sharing its session.
-            if (!separateAudioSession && (offloadRequested() || audioTrackConfigurations[exo]?.offload == true)) {
-                return@withContext null
             }
             val candidate =
                 createPlayer(

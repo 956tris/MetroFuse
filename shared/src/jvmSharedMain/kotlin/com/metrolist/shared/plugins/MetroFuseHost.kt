@@ -917,7 +917,7 @@ object MetroFuseHost : PluginServices {
         val identity = identities[id] ?: trackIdentity(id)
         val plan = runtime.pipelines.audioFastStartPlan(AudioQuery(identity, platform, toQualityPreference(quality)), includeBuiltin = false)
             ?: return null
-        return FastStartUpgradePlan(plan.fastProviderId, plan.upgradeProviderIds)
+        return FastStartUpgradePlan(plan.fastProviderId, plan.upgradeProviderIds, plan.fallbackFastProviderIds)
     }
 
     override suspend fun resolveProviders(
