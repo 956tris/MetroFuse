@@ -189,7 +189,7 @@ internal class AutomixSpliceAudioProcessor(
                     ByteArray(size).also { spliceScratch = it }
                 }
             inputBuffer.get(pcm, 0, size)
-            val written = active.splicer.apply(start, pcm, normalization.spliceGain)
+            val written = active.splicer.apply(start, pcm, normalization.spliceGain, size)
             if (written > 0) active.writtenUntil = start + written
             replaceOutputBuffer(size).put(pcm, 0, written * 4).flip()
         } else {

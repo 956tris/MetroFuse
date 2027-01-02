@@ -238,7 +238,7 @@ class HomeViewModel(
                 .dao()
                 .albumsLikedByCreateDateAsc()
                 .map { albums ->
-                    albums.mapTo(mutableSetOf()) { it.album.id }
+                    buildSet(albums.size) { albums.forEach { add(it.album.id) } }
                 }.distinctUntilChanged()
                 .onStart { emit(emptySet()) },
             snapshotFlow { Settings.shared.hiddenHomeItemsJson }.map { HomeContentFilter(HiddenHomeItems.all()) },

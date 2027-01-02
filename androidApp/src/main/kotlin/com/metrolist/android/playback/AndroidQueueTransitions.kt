@@ -119,7 +119,12 @@ internal class AndroidQueueTransitions(
     private val crossfadeCompletionGuard = CrossfadeCompletionGuard()
     private val crossfadeController = PlaybackCrossfadeController<SongItem>()
     val crossfadeState: StateFlow<AndroidCrossfadeState?> = crossfadeController.state
-    private var armedAutomix: ArmedAutomix? = null
+    private val armedAutomixState = MutableStateFlow<ArmedAutomix?>(null)
+    private var armedAutomix: ArmedAutomix?
+        get() = armedAutomixState.value
+        set(value) {
+            armedAutomixState.value = value
+        }
     val isAutomixArmed: Boolean get() = armedAutomix != null
 
     val unclippedDurationMs: Long get() = armedAutomix?.originalDurationMs ?: player.duration.value
@@ -200,8 +205,12 @@ internal class AndroidQueueTransitions(
         }
 
         scope.launch {
-            snapshotFlow { Settings.shared.crossfadeEnabled || armedAutomix != null }
-                .distinctUntilChanged()
+            combine(
+                snapshotFlow { Settings.shared.crossfadeEnabled }.distinctUntilChanged(),
+                armedAutomixState.map { it != null }.distinctUntilChanged(),
+            ) { crossfade, hasAutomix ->
+                crossfade || hasAutomix
+            }.distinctUntilChanged()
                 .collectLatest { active ->
                     if (!active) return@collectLatest
                     combine(
@@ -264,7 +273,6 @@ internal class AndroidQueueTransitions(
                         }
                     }
                 }
-            }
         }
 
         scope.launch {

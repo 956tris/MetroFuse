@@ -30,12 +30,13 @@ class AutomixSplicer(
         frame: Long,
         pcm: ByteArray,
         outgoingGain: Float,
+        length: Int = pcm.size,
     ): Int {
-        val frames = (transition.endFrame - frame).coerceIn(0L, pcm.size / 4L).toInt()
+        val frames = (transition.endFrame - frame).coerceIn(0L, length / 4L).toInt()
         val from = maxOf(frame, transition.startFrame)
         if (from >= frame + frames) return frames
         val mixEnd = minOf(frame + frames, transition.endFrame)
-        val data = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        val data = ByteBuffer.wrap(pcm, 0, length).order(ByteOrder.LITTLE_ENDIAN)
         // The packet can start before the ramp, so dry and rendered audio are normalized separately.
         if (outgoingGain != 1f) {
             for (offset in 0 until frames * 4 step 2) {
